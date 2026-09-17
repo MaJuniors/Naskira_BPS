@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class ChatCreate(BaseModel):
+    title: str = Field(default="Percakapan Baru", min_length=1, max_length=140)
+
+
+class AIFinding(BaseModel):
+    pdf_page: int = Field(ge=1)
+    book_page: str = Field(default="Tidak tercantum/tidak terdeteksi", max_length=40)
+    section: str = Field(min_length=1, max_length=120)
+    severity: Literal["urgent", "major", "minor"] = "minor"
+    evidence: str = Field(default="", max_length=1200)
+    issue: str = Field(min_length=1, max_length=2400)
+    suggestion: str = Field(min_length=1, max_length=2400)
+    guide_ref: str = Field(default="", max_length=1200)
+    needs_verification: bool = False
+    evidence_source: Literal["text", "visual", "text_and_visual"] = "text"
+    evidence_region: str = Field(default="", max_length=200)
+    confidence: Literal["high", "medium", "low"] = "medium"
+
+
+class AIBatchResult(BaseModel):
+    summary: str = Field(default="", max_length=1200)
+    findings: list[AIFinding] = Field(default_factory=list, max_length=30)
+
+
+class AIFollowUpResult(BaseModel):
+    reply: str = Field(min_length=1, max_length=5000)
+    replace_findings: bool = False
+    findings: list[AIFinding] = Field(default_factory=list, max_length=200)
+    finalize: bool = False
+
+
+def _clean_ai_field(value: object, redundant_label: str | None = None) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if redundant_label:
+        text = re.sub(
+            rf"^\**\s*{re.escape(redundant_label)}\s*:\s*\**\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+    return text
+
+
+def _clean_evidence_field(value: object) -> str:
+    """Preserve spaces and Unicode punctuation that may be the evidence."""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"[\n\t]+", " ", text).strip()
+    return re.sub(
+        r"^\**\s*Bukti\s*:\s*\**\s*",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
+
+
+def _clean_book_page(value: object) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not text or text in {"-", "–", "—"} or text.casefold() in {"null", "none", "n/a"}:
+        return "Tidak tercantum/tidak terdeteksi"
+    return text[:40]
+
+
+def finding_to_frontend(finding: AIFinding | dict, *, finding_id: str | None = None) -> dict:
+    data = finding.model_dump() if isinstance(finding, AIFinding) else dict(finding)
+    return {
+        "id": finding_id or data.get("id"),
+        "pdfPage": int(data.get("pdf_page") or data.get("pdfPage") or 1),
+        "bookPage": _clean_book_page(data.get("book_page") or data.get("bookPage")),
+        "section": str(data.get("section") or "Bagian publikasi"),
+        "severity": str(data.get("severity") or "minor"),
+        "evidence": _clean_evidence_field(data.get("evidence")),
+        "issue": _clean_ai_field(data.get("issue"), "Temuan"),
+        "suggestion": _clean_ai_field(data.get("suggestion"), "Saran perbaikan"),
+        "guideRef": _clean_ai_field(
+            data.get("guide_ref") or data.get("guideRef"), "Referensi"
+        ),
+        "needsVerification": bool(
+            data.get("needs_verification")
+            if "needs_verification" in data
+            else data.get("needsVerification", False)
+        ),
+        "evidenceSource": str(
+            data.get("evidence_source") or data.get("evidenceSource") or "text"
+        ),
+        "evidenceRegion": _clean_ai_field(
+            data.get("evidence_region") or data.get("evidenceRegion")
+        ),
+        "confidence": str(data.get("confidence") or "medium"),
+    }
+
+
+def finding_to_internal(finding: dict) -> dict:
+    return {
+        "pdf_page": int(finding.get("pdf_page") or finding.get("pdfPage") or 1),
+        "book_page": _clean_book_page(
+            finding.get("book_page") or finding.get("bookPage")
+        ),
+        "section": str(finding.get("section") or "Bagian publikasi"),
+        "severity": str(finding.get("severity") or "minor"),
+        "evidence": _clean_evidence_field(finding.get("evidence")),
+        "issue": _clean_ai_field(finding.get("issue"), "Temuan"),
+        "suggestion": _clean_ai_field(finding.get("suggestion"), "Saran perbaikan"),
+        "guide_ref": str(
+            _clean_ai_field(
+                finding.get("guide_ref")
+                or finding.get("guideRef")
+                or "Belum ditemukan dasar referensi yang spesifik",
+                "Referensi",
+            )
+        ),
+        "needs_verification": bool(
+            finding.get("needs_verification")
+            if "needs_verification" in finding
+            else finding.get("needsVerification", False)
+        ),
+        "evidence_source": str(
+            finding.get("evidence_source") or finding.get("evidenceSource") or "text"
+        ),
+        "evidence_region": _clean_ai_field(
+            finding.get("evidence_region") or finding.get("evidenceRegion")
+        ),
+        "confidence": str(finding.get("confidence") or "medium"),
+    }

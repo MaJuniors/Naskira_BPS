@@ -1,0 +1,9 @@
+{
+  "name": "naskira-bps",
+  "private": true,
+  "version": "2.2.0",
+  "scripts": {
+    "build": "npm --prefix frontend run build",
+    "dev": "npm --prefix frontend run dev"
+  }
+}

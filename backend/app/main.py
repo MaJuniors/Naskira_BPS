@@ -1,0 +1,371 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import re
+import shutil
+import tempfile
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .analysis_service import AnalysisService
+from .config import settings
+from .database import Database
+from .export_service import build_xlsx
+from .knowledge_service import ALLOWED_REFERENCE_EXTENSIONS, KnowledgeService, safe_filename
+from .ollama_provider import OllamaProvider
+from .pdf_service import validate_pdf
+from .postgres_database import PostgresDatabase
+from .schemas import ChatCreate
+
+
+DEFAULT_ANALYSIS_PROMPT = (
+    "Periksa seluruh publikasi ini berdasarkan standardisasi publikasi BPS. "
+    "Tampilkan setiap temuan beserta halaman, bukti, masalah, dan saran perbaikannya."
+)
+
+settings.ensure_directories()
+database = (
+    PostgresDatabase(settings.database_url)
+    if settings.database_url
+    else Database(settings.database_path)
+)
+provider = OllamaProvider(
+    settings.ollama_base_url,
+    settings.ollama_analysis_model,
+    api_key=settings.ollama_api_key,
+    timeout_seconds=settings.ollama_timeout_seconds,
+    num_ctx=settings.ollama_num_ctx,
+    num_predict=settings.ollama_num_predict,
+)
+analysis_service = AnalysisService(database, provider, settings)
+knowledge_service = KnowledgeService(
+    database, settings.knowledge_dir, settings.rag_chunk_chars
+)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    database.initialize()
+    if settings.auto_index_knowledge:
+        await asyncio.to_thread(knowledge_service.sync_folder)
+    yield
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version="2.2.0",
+    lifespan=lifespan,
+)
+if settings.cors_origins or not settings.is_vercel:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(
+            settings.cors_origins
+            or ("http://localhost:5173", "http://127.0.0.1:5173")
+        ),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type"],
+    )
+
+
+def _get_chat_or_404(chat_id: str) -> dict:
+    chat = database.get_chat(chat_id)
+    if not chat:
+        raise HTTPException(status_code=404, detail="Riwayat percakapan tidak ditemukan.")
+    return chat
+
+
+def _clean_title(value: str) -> str:
+    title = re.sub(r"\s+", " ", value or "").strip()
+    return title[:140] or "Percakapan Baru"
+
+
+@app.get("/api/live")
+def live():
+    """Liveness probe that does not depend on the AI provider or database."""
+    return {"status": "ready", "version": app.version}
+
+
+async def _save_upload(upload: UploadFile, destination: Path, max_bytes: int) -> tuple[int, str]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    total = 0
+    try:
+        with destination.open("wb") as target:
+            while chunk := await upload.read(1024 * 1024):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Ukuran file melebihi batas {settings.max_file_mb} MB.",
+                    )
+                digest.update(chunk)
+                target.write(chunk)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        await upload.close()
+    return total, digest.hexdigest()
+
+
+@app.get("/api/health")
+async def health():
+    result = await asyncio.to_thread(
+        provider.health,
+        list(
+            dict.fromkeys(
+                (
+                    settings.ollama_chat_model,
+                    settings.ollama_analysis_model,
+                    settings.ollama_verifier_model,
+                )
+            )
+        ),
+    )
+    return {
+        "app": "ready",
+        "ai": result,
+        "database": "ready",
+        "storage": {
+            "mode": settings.storage_mode,
+            "persistent": bool(settings.database_url or not settings.is_vercel),
+            "warning": (
+                None
+                if settings.database_url or not settings.is_vercel
+                else "Mode uji Vercel: riwayat dan referensi dapat hilang saat cold start."
+            ),
+        },
+        "knowledgeCount": len(database.list_knowledge_sources()),
+    }
+
+
+@app.get("/api/config")
+def config():
+    return {
+        "model": settings.ollama_analysis_model,
+        "chatModel": settings.ollama_chat_model,
+        "analysisModel": settings.ollama_analysis_model,
+        "verifierModel": settings.ollama_verifier_model,
+        "maxFileMb": settings.max_file_mb,
+        "visualAnalysis": settings.visual_analysis,
+        "visualMaxPages": settings.visual_max_pages,
+        "maxAnalysisPages": settings.max_analysis_pages,
+        "pagesPerBatch": settings.pages_per_batch,
+        "firstBatchPages": settings.first_batch_pages,
+        "maxFindingsPerBatch": settings.max_findings_per_batch,
+        "maxAnalysisMinutes": settings.max_analysis_minutes,
+        "profile": "layout-vision-cumulative",
+        "provider": "ollama-cloud",
+        "storageMode": settings.storage_mode,
+        "storagePersistent": bool(settings.database_url or not settings.is_vercel),
+    }
+
+
+@app.get("/api/chats")
+def list_chats():
+    return database.list_chats()
+
+
+@app.post("/api/chats", status_code=201)
+def create_chat(payload: ChatCreate):
+    return database.create_chat(
+        _clean_title(payload.title), model=settings.ollama_analysis_model
+    )
+
+
+@app.get("/api/chats/{chat_id}")
+def get_chat(chat_id: str):
+    return _get_chat_or_404(chat_id)
+
+
+@app.delete("/api/chats/{chat_id}", status_code=204)
+def delete_chat(chat_id: str):
+    _get_chat_or_404(chat_id)
+    stored_paths = database.delete_chat(chat_id)
+    for stored_path in stored_paths:
+        try:
+            path = Path(stored_path).resolve()
+            if path.is_relative_to(settings.uploads_dir.resolve()):
+                path.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+    chat_dir = settings.uploads_dir / chat_id
+    if chat_dir.exists():
+        shutil.rmtree(chat_dir, ignore_errors=True)
+    return Response(status_code=204)
+
+
+@app.post("/api/chats/{chat_id}/cancel")
+def cancel_chat_operation(chat_id: str):
+    _get_chat_or_404(chat_id)
+    cancelled = analysis_service.cancel(chat_id)
+    return {
+        "cancelled": cancelled,
+        "message": (
+            "Perintah pembatalan dikirim ke Ollama Cloud."
+            if cancelled
+            else "Tidak ada proses aktif pada percakapan ini."
+        ),
+    }
+
+
+@app.post("/api/chats/{chat_id}/messages/stream")
+async def send_message(
+    chat_id: str,
+    message: str = Form(default=""),
+    file: UploadFile | None = File(default=None),
+):
+    chat = _get_chat_or_404(chat_id)
+    clean_message = (message or "").strip()
+    if not clean_message and file is None:
+        raise HTTPException(status_code=400, detail="Pesan atau file PDF harus diisi.")
+
+    if file is not None:
+        original_name = safe_filename(file.filename or "publikasi.pdf")
+        if Path(original_name).suffix.lower() != ".pdf":
+            raise HTTPException(status_code=400, detail="Lampiran publikasi harus berupa PDF.")
+        destination = settings.uploads_dir / chat_id / f"{uuid.uuid4().hex}.pdf"
+        size, digest = await _save_upload(file, destination, settings.max_file_bytes)
+        try:
+            validate_pdf(destination)
+        except ValueError as exc:
+            destination.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        persisted_content = (
+            destination.read_bytes() if settings.persist_uploads_in_database else None
+        )
+        file_record = database.add_uploaded_file(
+            chat_id,
+            original_name,
+            destination,
+            size,
+            digest,
+            content=persisted_content,
+        )
+        # A newly uploaded publication starts a fresh finding set. Subsequent
+        # requests such as "screening lagi" merge into it and never silently
+        # remove earlier findings.
+        database.replace_findings(chat_id, [])
+        prompt = clean_message or DEFAULT_ANALYSIS_PROMPT
+        database.add_message(
+            chat_id,
+            role="user",
+            kind="file",
+            text=prompt,
+            payload={"file": {"name": original_name, "size": size}},
+        )
+        if chat.get("title") in {"Percakapan Baru", "Chat Baru"}:
+            database.update_chat(chat_id, title=_clean_title(Path(original_name).stem))
+        source_generator = analysis_service.analyze_pdf(
+            chat_id, prompt, file_record, destination
+        )
+
+        async def stream_with_cleanup():
+            try:
+                async for payload in source_generator:
+                    yield payload
+            finally:
+                if settings.persist_uploads_in_database or settings.is_vercel:
+                    destination.unlink(missing_ok=True)
+                    try:
+                        destination.parent.rmdir()
+                    except OSError:
+                        pass
+        generator = stream_with_cleanup()
+    else:
+        database.add_message(chat_id, role="user", kind="text", text=clean_message)
+        generator = analysis_service.follow_up(chat_id, clean_message)
+
+    return StreamingResponse(
+        generator,
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/chats/{chat_id}/export")
+def export_chat(chat_id: str):
+    chat = _get_chat_or_404(chat_id)
+    content = build_xlsx(chat, "result", settings.ollama_analysis_model)
+    safe_title = re.sub(r"[^A-Za-z0-9_-]+", "-", chat["title"]).strip("-")[:80]
+    filename = f"hasil-standardisasi-{safe_title or 'publikasi'}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": (
+                "attachment; filename=hasil-standardisasi.xlsx; "
+                f"filename*=UTF-8''{quote(filename)}"
+            )
+        },
+    )
+
+
+@app.get("/api/knowledge")
+def list_knowledge():
+    return database.list_knowledge_sources()
+
+
+@app.post("/api/knowledge", status_code=201)
+async def upload_knowledge(
+    file: UploadFile = File(...),
+    knowledge_kind: str = Form(default="auto"),
+):
+    original_name = safe_filename(file.filename or "referensi")
+    extension = Path(original_name).suffix.lower()
+    if extension not in ALLOWED_REFERENCE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400, detail="Referensi harus berupa PDF, XLSX, TXT, atau MD."
+        )
+    file_descriptor, temporary_name = tempfile.mkstemp(
+        prefix="bps-reference-", suffix=extension
+    )
+    os.close(file_descriptor)
+    temporary = Path(temporary_name)
+    try:
+        await _save_upload(file, temporary, settings.max_file_bytes)
+        source = await asyncio.to_thread(
+            knowledge_service.import_file,
+            temporary,
+            original_name,
+            False,
+            None if knowledge_kind == "auto" else knowledge_kind,
+        )
+        return source
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+@app.post("/api/knowledge/reindex")
+async def reindex_knowledge():
+    sources = await asyncio.to_thread(knowledge_service.sync_folder)
+    return {"indexed": len(sources), "sources": database.list_knowledge_sources()}
+
+
+@app.delete("/api/knowledge/{source_id}", status_code=204)
+def delete_knowledge(source_id: str):
+    if not knowledge_service.delete_source(source_id):
+        raise HTTPException(status_code=404, detail="Sumber referensi tidak ditemukan.")
+    return Response(status_code=204)
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request, exc: HTTPException):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
+if settings.frontend_dist.exists():
+    app.mount("/", StaticFiles(directory=settings.frontend_dist, html=True), name="frontend")
