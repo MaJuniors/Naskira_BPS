@@ -1,0 +1,23 @@
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+.vercel/
+.DS_Store
+frontend/node_modules/
+frontend/dist/
+backend/data/
+backend/knowledge/*
+!backend/knowledge/README.md
+!backend/knowledge/Lampiran 6_juli.xlsx
+!backend/knowledge/Pedoman_Pembuatan_Publikasi_BPS_2023.txt
+*.sqlite3*
+*.log
+*.tmp
+*.zip

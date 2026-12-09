@@ -1,0 +1,14 @@
+.env
+.git
+.github
+.vercel
+.venv
+__pycache__
+.ruff_cache
+*.py[cod]
+*.sqlite3*
+*.zip
+backend/data
+backend/tests
+frontend/dist
+frontend/node_modules

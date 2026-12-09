@@ -1,0 +1,9 @@
+.env
+.venv
+frontend/node_modules
+backend/data
+backend/tests
+**/__pycache__
+.ruff_cache
+*.zip
+*.log
