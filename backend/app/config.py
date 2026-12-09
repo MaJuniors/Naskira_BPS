@@ -62,7 +62,7 @@ class Settings:
 
     # Direct Ollama Cloud native API. Direct API identifiers do not use the
     # CLI-only "-cloud" suffix.
-    
+
     # Ollama Cloud configuration (kept for rollback)
     ollama_base_url: str = os.getenv(
         "OLLAMA_BASE_URL", "https://ollama.com"
@@ -87,7 +87,9 @@ class Settings:
         "GROQ_BASE_URL",
         "https://api.groq.com/openai/v1"
     ).rstrip("/")
-    groq_api_key: str = os.getenv("GROQ_API_KEY", "").strip()
+    groq_api_key: str = os.getenv(
+        "GROQ_API_KEY", ""
+    ).strip()
 
     # Groq model assignments
     groq_analysis_model: str = os.getenv(

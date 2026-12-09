@@ -38,14 +38,16 @@ database = (
     if settings.database_url
     else Database(settings.database_path)
 )
+
 provider = GroqProvider(
     settings.groq_base_url,
-    settings.ollama_analysis_model,
+    settings.groq_analysis_model,
     api_key=settings.groq_api_key,
     timeout_seconds=settings.ollama_timeout_seconds,
     num_ctx=settings.ollama_num_ctx,
     num_predict=settings.ollama_num_predict,
 )
+
 analysis_service = AnalysisService(database, provider, settings)
 knowledge_service = KnowledgeService(
     database, settings.knowledge_dir, settings.rag_chunk_chars
@@ -153,10 +155,10 @@ async def health():
 @app.get("/api/config")
 def config():
     return {
-        "model": settings.ollama_analysis_model,
-        "chatModel": settings.ollama_chat_model,
-        "analysisModel": settings.ollama_analysis_model,
-        "verifierModel": settings.ollama_verifier_model,
+        "model": settings.groq_analysis_model,
+        "chatModel": settings.groq_chat_model,
+        "analysisModel": settings.groq_analysis_model,
+        "verifierModel": settings.groq_verifier_model,
         "maxFileMb": settings.max_file_mb,
         "visualAnalysis": settings.visual_analysis,
         "visualMaxPages": settings.visual_max_pages,
@@ -168,7 +170,9 @@ def config():
         "profile": "layout-vision-cumulative",
         "provider": "groq",
         "storageMode": settings.storage_mode,
-        "storagePersistent": bool(settings.database_url or not settings.is_vercel),
+        "storagePersistent": bool(
+            settings.database_url or not settings.is_vercel
+        ),
     }
 
 
@@ -213,10 +217,10 @@ def cancel_chat_operation(chat_id: str):
     return {
         "cancelled": cancelled,
         "message": (
-            "Perintah pembatalan dikirim ke Groq."
-            if cancelled
-            else "Tidak ada proses aktif pada percakapan ini."
-        ),
+    "Perintah pembatalan dikirim ke Groq."
+    if cancelled
+    else "Tidak ada proses aktif pada percakapan ini."
+),
     }
 
 
