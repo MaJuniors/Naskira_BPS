@@ -128,9 +128,9 @@ async def health():
         list(
             dict.fromkeys(
                 (
-                    settings.ollama_chat_model,
-                    settings.ollama_analysis_model,
-                    settings.ollama_verifier_model,
+                    settings.groq_chat_model,
+                    settings.groq_analysis_model,
+                    settings.groq_verifier_model,
                 )
             )
         ),
@@ -184,7 +184,7 @@ def list_chats():
 @app.post("/api/chats", status_code=201)
 def create_chat(payload: ChatCreate):
     return database.create_chat(
-        _clean_title(payload.title), model=settings.ollama_analysis_model
+        _clean_title(payload.title), model=settings.groq_analysis_model
     )
 
 
@@ -301,7 +301,7 @@ async def send_message(
 @app.get("/api/chats/{chat_id}/export")
 def export_chat(chat_id: str):
     chat = _get_chat_or_404(chat_id)
-    content = build_xlsx(chat, "result", settings.ollama_analysis_model)
+    content = build_xlsx(chat, "result", settings.groq_analysis_model)
     safe_title = re.sub(r"[^A-Za-z0-9_-]+", "-", chat["title"]).strip("-")[:80]
     filename = f"hasil-standardisasi-{safe_title or 'publikasi'}.xlsx"
     return Response(

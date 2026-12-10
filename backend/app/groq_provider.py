@@ -40,8 +40,8 @@ class GroqProvider(OllamaProvider):
 
         if exc.code in {401, 403}:
             return OllamaError(
-                "GROQ_API_KEY ditolak. Periksa API key Groq di Vercel."
-            )
+                 f"Groq authentication error ({exc.code}): {detail[:600]}"
+        )
 
         if exc.code == 429:
             return OllamaError(
