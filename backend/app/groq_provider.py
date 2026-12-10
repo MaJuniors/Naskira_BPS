@@ -66,6 +66,8 @@ class GroqProvider(OllamaProvider):
         headers = {
             "Accept": "application/json",
             "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "Naskira-BPS/1.0",
         }
 
         method = "GET"
