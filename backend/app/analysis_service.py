@@ -1412,7 +1412,7 @@ Kolom evidence harus berupa kutipan atau deskripsi visual singkat yang benar-ben
                             think=False,
                             model=getattr(
                                 self.settings,
-                                "ollama_analysis_model",
+                                "groq_analysis_model",
                                 self.provider.model,
                             ),
                         ):
@@ -1457,7 +1457,7 @@ Kolom evidence harus berupa kutipan atau deskripsi visual singkat yang benar-ben
                             think=False,
                             model=getattr(
                                 self.settings,
-                                "ollama_analysis_model",
+                                "groq_analysis_model",
                                 self.provider.model,
                             ),
                         ):
@@ -1519,7 +1519,7 @@ Kolom evidence harus berupa kutipan atau deskripsi visual singkat yang benar-ben
                             think=False,
                             model=getattr(
                                 self.settings,
-                                "ollama_analysis_model",
+                                "groq_analysis_model",
                                 self.provider.model,
                             ),
                         ):
@@ -1654,10 +1654,10 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                         # second pass can inspect the actual page image.
                         verifier_model = getattr(
                             self.settings,
-                            "ollama_verifier_model",
+                            "groq_verifier_model",
                             getattr(
                                 self.settings,
-                                "ollama_chat_model",
+                                "groq_chat_model",
                                 self.provider.model,
                             ),
                         )
@@ -1678,7 +1678,7 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                                 )
                             verifier_model = getattr(
                                 self.settings,
-                                "ollama_analysis_model",
+                                "groq_analysis_model",
                                 self.provider.model,
                             )
                         async for call_event in self._chat_json_events(
@@ -1861,7 +1861,7 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                 status="draft",
                 file_name=file_record["name"],
                 model=getattr(
-                    self.settings, "ollama_analysis_model", self.provider.model
+                    self.settings, "groq_analysis_model", self.provider.model
                 ),
             )
             final_analysis_status = (
@@ -2057,7 +2057,7 @@ Aturan:
                         else self.settings.ollama_followup_num_predict
                     ),
                     model=getattr(
-                        self.settings, "ollama_chat_model", self.provider.model
+                        self.settings, "groq_chat_model", self.provider.model
                     ),
                 ):
                     if call_event["type"] == "text_delta":
@@ -2105,7 +2105,7 @@ Aturan tindakan:
                 request_id=request_id,
                 cancel_event=cancel_event,
                 model=getattr(
-                    self.settings, "ollama_chat_model", self.provider.model
+                    self.settings, "groq_chat_model", self.provider.model
                 ),
             ):
                 if call_event["type"] == "result":
