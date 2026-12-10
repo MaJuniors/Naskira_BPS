@@ -73,10 +73,10 @@ class Settings:
         "OLLAMA_ANALYSIS_MODEL", _LEGACY_MODEL or "gemma4:31b"
     ).strip()
     ollama_chat_model: str = os.getenv(
-        "OLLAMA_CHAT_MODEL", _LEGACY_MODEL or "gpt-oss:20b"
+        "OLLAMA_CHAT_MODEL", _LEGACY_MODEL or "openai/gpt-oss-20b"
     ).strip()
     ollama_verifier_model: str = os.getenv(
-        "OLLAMA_VERIFIER_MODEL", _LEGACY_MODEL or "gpt-oss:20b"
+        "OLLAMA_VERIFIER_MODEL", _LEGACY_MODEL or "openai/gpt-oss-20b"
     ).strip()
     ollama_model: str = os.getenv(
         "OLLAMA_ANALYSIS_MODEL", _LEGACY_MODEL or "gemma4:31b"
@@ -95,11 +95,13 @@ class Settings:
     groq_analysis_model = os.getenv(
         "GROQ_ANALYSIS_MODEL","openai/gpt-oss-20b"
     ).strip()
-    groq_chat_model: str = os.getenv(
-        "GROQ_CHAT_MODEL", "openai/gpt-oss-20b"
+
+    groq_chat_model = os.getenv(
+        "GROQ_CHAT_MODEL","openai/gpt-oss-20b"
     ).strip()
-    groq_verifier_model: str = os.getenv(
-        "GROQ_VERIFIER_MODEL", "openai/gpt-oss-20b"
+
+    groq_verifier_model = os.getenv(
+        "GROQ_VERIFIER_MODEL","openai/gpt-oss-20b"
     ).strip()
 
     ollama_timeout_seconds: int = max(15, int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "90")))
