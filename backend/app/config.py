@@ -92,8 +92,8 @@ class Settings:
     ).strip()
 
     # Groq model assignments
-    groq_analysis_model: str = os.getenv(
-        "GROQ_ANALYSIS_MODEL", "qwen/qwen3.8-27b"
+    groq_analysis_model = os.getenv(
+        "GROQ_ANALYSIS_MODEL","openai/gpt-oss-20b"
     ).strip()
     groq_chat_model: str = os.getenv(
         "GROQ_CHAT_MODEL", "openai/gpt-oss-20b"
