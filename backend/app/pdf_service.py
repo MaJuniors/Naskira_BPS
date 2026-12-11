@@ -71,6 +71,17 @@ class PdfBatch:
     pages: list[PdfPage]
     text: str
     visual_page_numbers: list[int] = field(default_factory=list)
+    # Same per-page sections as ``text``; lets the verifier resend only the
+    # pages that actually have candidates.
+    page_texts: dict[int, str] = field(default_factory=dict)
+
+    def text_for_pages(self, page_numbers: set[int]) -> str:
+        selected = [
+            self.page_texts[number]
+            for number in sorted(page_numbers)
+            if number in self.page_texts
+        ]
+        return "\n\n".join(selected) if selected else self.text
 
 
 _HIGH_SIGNAL_LINE_RE = re.compile(
@@ -162,13 +173,14 @@ def _extract_text_blocks(page) -> list[PdfTextBlock]:
 
 
 def _page_layout(blocks: list[PdfTextBlock]) -> str:
+    # Compact markers: block coordinates and per-line labels cost many tokens,
+    # crowd out real page text in the per-page budget, and were copied by the
+    # model into the "Bukti" field. Block boundaries are still checked locally
+    # from ``PdfPage.blocks``.
     parts: list[str] = []
     for block in blocks:
-        x0, y0, x1, y1 = block.bbox
-        parts.append(
-            f"[BLOK {block.block_id} | x={x0:.1f}-{x1:.1f} | y={y0:.1f}-{y1:.1f}]"
-        )
-        parts.extend(f"  [BARIS {index}] {line}" for index, line in enumerate(block.lines, 1))
+        parts.append(f"[BLOK {block.block_id}]")
+        parts.extend(block.lines)
     return "\n".join(parts)
 
 
@@ -471,6 +483,10 @@ def build_batches(
                 visual_page_numbers=[
                     page.number for page in current_pages if page.needs_vision
                 ],
+                page_texts={
+                    page.number: part
+                    for page, part in zip(current_pages, current_parts)
+                },
             )
         )
         current_pages = []
