@@ -1,9 +1,9 @@
 # Naskira — Asisten Standardisasi Publikasi BPS v2.2
 
 Aplikasi React + FastAPI untuk memeriksa standardisasi publikasi BPS melalui
-Ollama Cloud. Versi ini tidak memerlukan instalasi Ollama atau model lokal.
+Groq API (model `openai/gpt-oss-20b`). Versi ini tidak memerlukan model lokal.
 
-> **Privasi:** PDF dan cuplikan referensi dikirim ke Ollama Cloud untuk
+> **Privasi:** cuplikan teks PDF dan referensi dikirim ke Groq untuk
 > inferensi. Jangan gunakan dokumen belum dipublikasikan sebelum layanan cloud
 > disetujui secara tertulis oleh BPS dan telah melalui penilaian keamanan data.
 
@@ -19,18 +19,28 @@ Ollama Cloud. Versi ini tidak memerlukan instalasi Ollama atau model lokal.
 4. Buka **Settings → Environment Variables**, lalu isi:
 
    ```env
-   OLLAMA_API_KEY=isi_key_akun_anda
-   OLLAMA_BASE_URL=https://ollama.com
-   OLLAMA_ANALYSIS_MODEL=gemma4:31b
-   OLLAMA_VERIFIER_MODEL=gpt-oss:20b
-   OLLAMA_CHAT_MODEL=gpt-oss:20b
+   GROQ_API_KEY=isi_key_akun_anda
+   GROQ_ANALYSIS_MODEL=openai/gpt-oss-20b
+   GROQ_CHAT_MODEL=openai/gpt-oss-20b
+   GROQ_VERIFIER_MODEL=openai/gpt-oss-20b
+   MAX_FILE_MB=50
    ```
 
-5. Agar riwayat dan referensi unggahan tidak hilang, isi `DATABASE_URL` dengan
+   Model ID wajib memakai format Groq lengkap `openai/gpt-oss-20b`, bukan
+   `gpt-oss:20b`. Jangan menambahkan `rewrites` ke `vercel.json`: preset
+   FastAPI sudah merutekan semua request ke aplikasi. Rewrite ke `/app.py`
+   membuat semua endpoint API menjawab **Not Found**.
+
+5. Untuk upload PDF hingga 50 MB, buka **Storage → Create → Blob**, pilih akses
+   **Private**, hubungkan ke project, dan centang **Add a read-write token env
+   var** agar `BLOB_READ_WRITE_TOKEN` tersedia. Tanpa Blob, batas upload di
+   Vercel tetap 4 MB.
+
+6. Agar riwayat dan referensi unggahan tidak hilang, isi `DATABASE_URL` dengan
    connection string PostgreSQL. Tanpa variabel ini Vercel hanya memakai
    filesystem sementara.
-6. Klik **Deploy**, buka URL Vercel, lalu klik indikator status AI.
-7. Uji `halo`, unggah PDF kecil, batalkan satu proses, unggah referensi, dan
+7. Klik **Deploy**, buka URL Vercel, lalu klik indikator status AI.
+8. Uji `halo`, unggah PDF kecil, batalkan satu proses, unggah referensi, dan
    unduh **Hasil XLSX**.
 
 Jika deployment lama pernah memakai Build Command manual, hapus override itu
@@ -59,8 +69,12 @@ di screenshot atau menyimpannya di repository.
 
 ## Batas Vercel untuk versi testing
 
-- Vercel Functions membatasi request/response body 4.5 MB. Batas aplikasi pada
-  Vercel disetel 4 MB agar multipart tidak melewati batas platform.
+- Vercel Functions membatasi request body 4.5 MB. Karena itu PDF hingga 50 MB
+  diunggah browser langsung ke Vercel Blob (private) dengan token sementara
+  dari `/api/uploads/blob-token`; function hanya menerima nama blob, mengunduh
+  ke `/tmp`, memvalidasi PDF, lalu langsung menghapus blob. Tanpa
+  `BLOB_READ_WRITE_TOKEN`, upload langsung ke function dibatasi 4 MB. Upload
+  **Referensi AI** tetap melalui function (maksimal 4 MB di Vercel).
 - Durasi maksimum Hobby Function adalah 300 detik. Pemeriksaan panjang dapat
   berhenti pada checkpoint dan menyimpan hasil parsial.
 - Filesystem Function hanya dapat ditulis di `/tmp` dan tidak persisten.
@@ -75,11 +89,8 @@ di screenshot atau menyimpannya di repository.
 
 Referensi resmi platform:
 
-- Ollama Cloud: <https://docs.ollama.com/cloud>
-- Ollama API authentication: <https://docs.ollama.com/api/authentication>
-- Ollama chat API: <https://docs.ollama.com/api/chat>
-- Ollama Cloud structured outputs: <https://docs.ollama.com/capabilities/structured-outputs>
-- Gemma 4 31B: <https://ollama.com/library/gemma4:31b>
+- Groq API: <https://console.groq.com/docs/api-reference>
+- Vercel Blob client upload: <https://vercel.com/docs/vercel-blob/client-upload>
 - Vercel FastAPI: <https://vercel.com/docs/frameworks/backend/fastapi>
 - Vercel Function limits: <https://vercel.com/docs/functions/limitations>
 
@@ -179,7 +190,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 Copy-Item .env.example .env
-# Isi OLLAMA_API_KEY di .env
+# Isi GROQ_API_KEY di .env
 npm --prefix frontend ci
 npm --prefix frontend run build
 uvicorn app:app --reload --port 8000
@@ -188,7 +199,8 @@ uvicorn app:app --reload --port 8000
 macOS/Linux menggunakan `source .venv/bin/activate` dan
 `cp .env.example .env` untuk dua langkah yang setara.
 
-Buka <http://127.0.0.1:8000>. Ollama lokal tidak perlu terpasang atau berjalan.
+Buka <http://127.0.0.1:8000>. Secara lokal PDF hingga 50 MB diunggah langsung ke
+backend; Vercel Blob hanya diperlukan di Vercel.
 
 Untuk pengembangan frontend dengan hot reload:
 
@@ -202,8 +214,9 @@ Vite meneruskan `/api` ke FastAPI port 8000.
 
 Lihat `.env.example`. Pengaturan yang paling sering diubah:
 
-- `OLLAMA_API_KEY`, `OLLAMA_BASE_URL`, `OLLAMA_ANALYSIS_MODEL`,
-  `OLLAMA_VERIFIER_MODEL`, dan `OLLAMA_CHAT_MODEL`;
+- `GROQ_API_KEY`, `GROQ_ANALYSIS_MODEL`, `GROQ_CHAT_MODEL`, dan
+  `GROQ_VERIFIER_MODEL` (variabel `OLLAMA_*` lama tidak dipakai lagi);
+- `MAX_FILE_MB` (maksimal 50) dan `BLOB_READ_WRITE_TOKEN` untuk upload besar;
 - `DATABASE_URL` untuk penyimpanan persisten di Vercel;
 - `MAX_ANALYSIS_PAGES` untuk membatasi demo;
 - `VISUAL_ANALYSIS` dan `VISUAL_MAX_PAGES`;

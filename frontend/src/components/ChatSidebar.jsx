@@ -102,7 +102,7 @@ export default function ChatSidebar({
           <div>
             Internal &middot; Badan Pusat Statistik
             <br />
-            Versi 2.2 &middot; Ollama Cloud
+            Versi 2.2 &middot; Groq
           </div>
           {storagePersistent !== null && (
             <div

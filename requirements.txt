@@ -5,3 +5,4 @@ PyMuPDF==1.26.6
 openpyxl==3.1.5
 pydantic==2.11.7
 psycopg[binary]==3.2.9
+vercel-blob==0.6.3

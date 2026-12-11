@@ -216,7 +216,11 @@ export default function ChatPage() {
       setProcessing({
         active: true,
         step: 0,
-        detail: file ? "Mengirim PDF ke backend" : "Mengirim instruksi ke Ollama Cloud",
+        detail: file
+          ? appConfig.uploadMode === "blob"
+            ? "Mengunggah PDF ke penyimpanan sementara"
+            : "Mengirim PDF ke backend"
+          : "Mengirim instruksi ke Groq",
         findingCount: 0,
         batch: 0,
         batchTotal: 0,
@@ -261,7 +265,15 @@ export default function ChatPage() {
         if (event.type === "cancelled") {
           cancelRequestedRef.current = true;
         }
-      }, { signal: requestController.signal });
+      }, {
+        signal: requestController.signal,
+        uploadMode: appConfig.uploadMode,
+        onUploadProgress: (percentage) =>
+          setProcessing((current) => ({
+            ...current,
+            detail: `Mengunggah PDF ke penyimpanan sementara · ${percentage}%`,
+          })),
+      });
 
       setActiveChat(await chatService.getChatById(chat.id));
       await refreshHistory();
@@ -364,7 +376,7 @@ export default function ChatPage() {
         open={referenceModalOpen}
         onClose={() => setReferenceModalOpen(false)}
         onChanged={refreshHealth}
-        maxFileMb={appConfig.maxFileMb || 4}
+        maxFileMb={appConfig.referenceMaxFileMb || appConfig.maxFileMb || 4}
         storagePersistent={appConfig.storagePersistent}
       />
     </div>

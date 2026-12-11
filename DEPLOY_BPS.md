@@ -26,8 +26,8 @@ review perubahan, rollback, dan otomatisasi deployment menjadi lebih sulit.
 | Runtime | Container/VM dengan Python 3.12; `Dockerfile` sudah membangun React dan FastAPI |
 | Database | PostgreSQL dan `DATABASE_URL`; jangan memakai SQLite untuk banyak replica/pengguna |
 | Domain | HTTPS melalui reverse proxy/Ingress milik BPS |
-| Secrets | `OLLAMA_API_KEY` dan connection string disimpan di Secret Manager/OpenShift Secret |
-| Jaringan | Akses keluar ke `https://ollama.com` jika Ollama Cloud disetujui |
+| Secrets | `GROQ_API_KEY` dan connection string disimpan di Secret Manager/OpenShift Secret |
+| Jaringan | Akses keluar ke `https://api.groq.com` jika layanan Groq disetujui |
 | Kapasitas upload | Atur `MAX_FILE_MB` dan batas body pada Ingress/reverse proxy secara konsisten |
 | Penyimpanan | Database menyimpan chat, hasil, indeks, dan blob PDF pilot agar screening ulang tetap berfungsi |
 | Operasional | Backup database, log terpusat, monitoring, pemindaian PDF, dan kebijakan retensi |
@@ -39,11 +39,10 @@ direkomendasikan.
 ## Environment variables minimum
 
 ```env
-OLLAMA_API_KEY=diisi-melalui-secret-platform
-OLLAMA_BASE_URL=https://ollama.com
-OLLAMA_ANALYSIS_MODEL=gemma4:31b
-OLLAMA_VERIFIER_MODEL=gpt-oss:20b
-OLLAMA_CHAT_MODEL=gpt-oss:20b
+GROQ_API_KEY=diisi-melalui-secret-platform
+GROQ_ANALYSIS_MODEL=openai/gpt-oss-20b
+GROQ_CHAT_MODEL=openai/gpt-oss-20b
+GROQ_VERIFIER_MODEL=openai/gpt-oss-20b
 DATABASE_URL=postgresql://user:password@host:5432/database
 MAX_FILE_MB=50
 MAX_ANALYSIS_MINUTES=20
@@ -61,7 +60,7 @@ docker run --rm -p 8000:8000 --env-file .env naskira-bps:2.2.0
 ```
 
 Buka `http://localhost:8000`. Endpoint liveness yang tidak memanggil AI adalah
-`/api/live`; status Ollama Cloud dan database dapat diperiksa di `/api/health`.
+`/api/live`; status Groq dan database dapat diperiksa di `/api/health`.
 
 ## Hal yang belum boleh dianggap production-ready
 

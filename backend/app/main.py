@@ -11,12 +11,20 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .analysis_service import AnalysisService
+from .blob_upload import (
+    CLIENT_TOKEN_EVENT,
+    BlobStorage,
+    BlobUploadError,
+    generate_client_token,
+    normalize_blob_pathname,
+    validate_token_request,
+)
 from .config import settings
 from .database import Database
 from .export_service import build_xlsx
@@ -49,6 +57,7 @@ provider = GroqProvider(
 )
 
 analysis_service = AnalysisService(database, provider, settings)
+blob_storage = BlobStorage(settings.blob_access)
 knowledge_service = KnowledgeService(
     database, settings.knowledge_dir, settings.rag_chunk_chars
 )
@@ -109,7 +118,10 @@ async def _save_upload(upload: UploadFile, destination: Path, max_bytes: int) ->
                 if total > max_bytes:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"Ukuran file melebihi batas {settings.max_file_mb} MB.",
+                        detail=(
+                            "Ukuran file melebihi batas "
+                            f"{max_bytes // (1024 * 1024)} MB."
+                        ),
                     )
                 digest.update(chunk)
                 target.write(chunk)
@@ -159,7 +171,10 @@ def config():
         "chatModel": settings.groq_chat_model,
         "analysisModel": settings.groq_analysis_model,
         "verifierModel": settings.groq_verifier_model,
-        "maxFileMb": settings.max_file_mb,
+        "maxFileMb": settings.pdf_max_mb,
+        "uploadMode": settings.upload_mode,
+        "directUploadMaxMb": settings.direct_upload_mb,
+        "referenceMaxFileMb": settings.direct_upload_mb,
         "visualAnalysis": settings.visual_analysis,
         "visualMaxPages": settings.visual_max_pages,
         "maxAnalysisPages": settings.max_analysis_pages,
@@ -224,25 +239,101 @@ def cancel_chat_operation(chat_id: str):
     }
 
 
+@app.post("/api/uploads/blob-token")
+async def create_blob_upload_token(request: Request):
+    """Sign a short-lived Vercel Blob client token for one chat PDF upload.
+
+    Implements the request/response contract of ``@vercel/blob/client``'s
+    ``upload(..., { handleUploadUrl })`` without a Node.js function.
+    """
+    if not settings.blob_upload_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Upload PDF besar belum aktif: BLOB_READ_WRITE_TOKEN belum diatur "
+                f"pada backend. Batas saat ini {settings.direct_upload_mb} MB."
+            ),
+        )
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Permintaan upload tidak valid.") from exc
+    try:
+        chat_id, pathname = validate_token_request(body)
+    except BlobUploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    _get_chat_or_404(chat_id)
+    await asyncio.to_thread(blob_storage.delete_stale)
+    try:
+        client_token = generate_client_token(
+            settings.blob_read_write_token,
+            pathname=pathname,
+            maximum_size_in_bytes=settings.max_file_bytes,
+            allowed_content_types=["application/pdf"],
+        )
+    except BlobUploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"type": CLIENT_TOKEN_EVENT, "clientToken": client_token}
+
+
+async def _receive_blob_upload(pathname: str, destination: Path) -> tuple[int, str]:
+    try:
+        return await asyncio.to_thread(
+            blob_storage.download, pathname, destination, settings.max_file_bytes
+        )
+    except BlobUploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    finally:
+        # The temporary blob is never kept: the local copy is processed and
+        # (optionally) persisted in the database for later re-checks.
+        await asyncio.to_thread(blob_storage.delete, pathname)
+
+
 @app.post("/api/chats/{chat_id}/messages/stream")
 async def send_message(
     chat_id: str,
     message: str = Form(default=""),
     file: UploadFile | None = File(default=None),
+    blob_pathname: str = Form(default=""),
+    file_name: str = Form(default=""),
 ):
     chat = _get_chat_or_404(chat_id)
     clean_message = (message or "").strip()
-    if not clean_message and file is None:
+    blob_reference = (blob_pathname or "").strip()
+    if file is not None and blob_reference:
+        raise HTTPException(status_code=400, detail="Kirim satu PDF saja per pesan.")
+    has_upload = file is not None or bool(blob_reference)
+    if not clean_message and not has_upload:
         raise HTTPException(status_code=400, detail="Pesan atau file PDF harus diisi.")
+    if blob_reference:
+        if not settings.blob_upload_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail="Upload melalui Vercel Blob belum dikonfigurasi pada backend.",
+            )
+        try:
+            # Only a PDF under this chat's upload prefix is accepted (and may
+            # later be deleted); anything else in the store is never touched.
+            blob_reference = normalize_blob_pathname(chat_id, blob_reference)
+        except BlobUploadError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    if file is not None:
-        original_name = safe_filename(file.filename or "publikasi.pdf")
+    if has_upload:
+        raw_name = (file.filename if file is not None else file_name) or "publikasi.pdf"
+        original_name = safe_filename(raw_name)
         if Path(original_name).suffix.lower() != ".pdf":
+            if blob_reference:
+                await asyncio.to_thread(blob_storage.delete, blob_reference)
             raise HTTPException(status_code=400, detail="Lampiran publikasi harus berupa PDF.")
         destination = settings.uploads_dir / chat_id / f"{uuid.uuid4().hex}.pdf"
-        size, digest = await _save_upload(file, destination, settings.max_file_bytes)
+        if file is not None:
+            size, digest = await _save_upload(
+                file, destination, settings.direct_upload_bytes
+            )
+        else:
+            size, digest = await _receive_blob_upload(blob_reference, destination)
         try:
-            validate_pdf(destination)
+            await asyncio.to_thread(validate_pdf, destination)
         except ValueError as exc:
             destination.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -257,6 +348,7 @@ async def send_message(
             digest,
             content=persisted_content,
         )
+        del persisted_content
         # A newly uploaded publication starts a fresh finding set. Subsequent
         # requests such as "screening lagi" merge into it and never silently
         # remove earlier findings.
@@ -338,7 +430,7 @@ async def upload_knowledge(
     os.close(file_descriptor)
     temporary = Path(temporary_name)
     try:
-        await _save_upload(file, temporary, settings.max_file_bytes)
+        await _save_upload(file, temporary, settings.direct_upload_bytes)
         source = await asyncio.to_thread(
             knowledge_service.import_file,
             temporary,
@@ -364,6 +456,20 @@ def delete_knowledge(source_id: str):
     if not knowledge_service.delete_source(source_id):
         raise HTTPException(status_code=404, detail="Sumber referensi tidak ditemukan.")
     return Response(status_code=204)
+
+
+@app.api_route(
+    "/api/{unknown_path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    include_in_schema=False,
+)
+def unknown_api_endpoint(unknown_path: str):
+    # Without this, unknown POSTs under /api fall through to the static
+    # frontend mount and answer a misleading 405. Registered after every real
+    # API route so it only catches paths that do not exist.
+    raise HTTPException(
+        status_code=404, detail=f"Endpoint API tidak ditemukan: /api/{unknown_path}"
+    )
 
 
 @app.exception_handler(HTTPException)
