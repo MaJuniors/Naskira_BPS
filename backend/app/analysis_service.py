@@ -24,7 +24,8 @@ from .pdf_service import (
 )
 from .schemas import (
     AIBatchResult,
-    AIFollowUpResult,
+    AIFindingEdit,
+    AIFollowUpEdits,
     finding_to_internal,
 )
 
@@ -90,8 +91,9 @@ _UNCERTAINTY_MARKERS = (
     "tidak dapat dipastikan", "perlu dicek", "perlu diverifikasi",
 )
 _ACTION_MARKERS = re.compile(
-    r"\b(hapus|buang|gabung|gabungkan|finalisasi|finalkan|filter|tampilkan hanya|"
-    r"ubah|koreksi|ganti|revisi temuan|terima temuan|tolak temuan)\b",
+    r"\b(hapus|hapuskan|buang|hilangkan|keluarkan|gabung|gabungkan|finalisasi|finalkan|"
+    r"filter|tampilkan hanya|sisakan|ubah|ubahlah|edit|perbarui|koreksi|ganti|revisi|"
+    r"terima temuan|tolak temuan|delete|remove)\b",
     flags=re.IGNORECASE,
 )
 _DOCUMENT_RECHECK_RE = re.compile(
@@ -921,6 +923,165 @@ def _select_relevant_findings(
             ranked.append((overlap, -index, item))
     ranked.sort(reverse=True, key=lambda value: (value[0], value[1]))
     return [item for _score, _index, item in ranked[:limit]] or findings[: min(3, limit)]
+
+
+FOLLOW_UP_FULL_CONTEXT_LIMIT = 40
+
+
+def _compact_findings_for_chat(findings: list[dict], numbers: list[int] | None = None) -> list[dict]:
+    """Short, numbered view of findings that the model can address by number."""
+    indexed = list(enumerate(findings, start=1))
+    if numbers is not None:
+        wanted = set(numbers)
+        indexed = [(index, item) for index, item in indexed if index in wanted]
+    return [
+        {
+            "nomor": index,
+            "halaman_pdf": item.get("pdfPage") or item.get("pdf_page"),
+            "halaman_buku": item.get("bookPage") or item.get("book_page"),
+            "bagian": item.get("section"),
+            "tingkat": item.get("severity"),
+            "temuan": str(item.get("issue") or "")[:260],
+            "saran": str(item.get("suggestion") or "")[:260],
+        }
+        for index, item in indexed
+    ]
+
+
+def _follow_up_context(message: str, findings: list[dict]) -> tuple[list[dict], str]:
+    """All findings when the list is small, otherwise the relevant subset."""
+    if len(findings) <= FOLLOW_UP_FULL_CONTEXT_LIMIT:
+        return (
+            _compact_findings_for_chat(findings),
+            f"Daftar di atas berisi SELURUH {len(findings)} temuan aktif.",
+        )
+    selected = _select_relevant_findings(message, findings, limit=25)
+    numbers = [
+        index for index, item in enumerate(findings, start=1)
+        if any(item is chosen for chosen in selected)
+    ]
+    return (
+        _compact_findings_for_chat(findings, numbers),
+        (
+            f"Total temuan aktif {len(findings)}; daftar di atas hanya {len(numbers)} "
+            "temuan yang paling relevan. Bila pengguna butuh temuan lain, minta nomornya."
+        ),
+    )
+
+
+def _parse_follow_up_edits(raw: object) -> AIFollowUpEdits:
+    """Lenient parsing: skip malformed edits instead of failing the whole reply."""
+    data = raw if isinstance(raw, dict) else {}
+    reply = data.get("reply") or data.get("balasan") or data.get("jawaban") or ""
+    edits: list[AIFindingEdit] = []
+    for item in data.get("edits") or data.get("perubahan") or []:
+        if not isinstance(item, dict):
+            continue
+        candidate = {
+            "nomor": item.get("nomor", item.get("number")),
+            "aksi": str(item.get("aksi", item.get("action")) or "ubah").casefold(),
+            "bagian": item.get("bagian", item.get("section")),
+            "temuan": item.get("temuan", item.get("issue")),
+            "saran": item.get("saran", item.get("suggestion")),
+            "tingkat": item.get("tingkat", item.get("severity")),
+            "halaman_buku": item.get("halaman_buku", item.get("book_page")),
+            "perlu_verifikasi": item.get(
+                "perlu_verifikasi", item.get("needs_verification")
+            ),
+        }
+        if candidate["aksi"] in {"delete", "remove", "hapuskan", "buang"}:
+            candidate["aksi"] = "hapus"
+        if candidate["aksi"] not in {"hapus", "ubah"}:
+            candidate["aksi"] = "ubah"
+        candidate = {key: value for key, value in candidate.items() if value is not None}
+        try:
+            edits.append(AIFindingEdit.model_validate(candidate))
+        except ValidationError:
+            continue
+    keep_only: list[int] = []
+    for value in data.get("keep_only") or []:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            continue
+        if number >= 1:
+            keep_only.append(number)
+    return AIFollowUpEdits(
+        reply=str(reply)[:5000],
+        edits=edits,
+        keep_only=keep_only,
+        finalize=bool(data.get("finalize")),
+    )
+
+
+def _apply_follow_up_edits(
+    findings: list[dict], result: AIFollowUpEdits
+) -> tuple[list[dict], dict[str, list[int]]]:
+    """Apply numbered edits on the server so untouched findings stay intact."""
+    total = len(findings)
+    report: dict[str, list[int]] = {"deleted": [], "updated": [], "ignored": []}
+    deleted: set[int] = set()
+    updated: dict[int, dict] = {}
+    if result.keep_only:
+        keep = {number for number in result.keep_only if 1 <= number <= total}
+        if keep:
+            deleted.update(number for number in range(1, total + 1) if number not in keep)
+    for edit in result.edits:
+        if not 1 <= edit.nomor <= total:
+            report["ignored"].append(edit.nomor)
+            continue
+        if edit.aksi == "hapus":
+            deleted.add(edit.nomor)
+            continue
+        item = dict(updated.get(edit.nomor) or findings[edit.nomor - 1])
+        before = dict(item)
+        if edit.bagian:
+            item["section"] = edit.bagian
+        if edit.temuan:
+            item["issue"] = edit.temuan
+        if edit.saran:
+            item["suggestion"] = edit.saran
+        if edit.tingkat:
+            item["severity"] = edit.tingkat
+        if edit.halaman_buku:
+            item["bookPage"] = edit.halaman_buku
+            item.pop("book_page", None)
+        if edit.perlu_verifikasi is not None:
+            item["needsVerification"] = edit.perlu_verifikasi
+            item.pop("needs_verification", None)
+        if item != before:
+            updated[edit.nomor] = item
+    output: list[dict] = []
+    for number, item in enumerate(findings, start=1):
+        if number in deleted:
+            report["deleted"].append(number)
+            continue
+        if number in updated:
+            report["updated"].append(number)
+            output.append(updated[number])
+        else:
+            output.append(item)
+    return output, report
+
+
+def _describe_follow_up_changes(report: dict[str, list[int]], remaining: int) -> str:
+    def numbers(values: list[int]) -> str:
+        return ", ".join(str(value) for value in sorted(set(values)))
+
+    parts = []
+    if report["deleted"]:
+        parts.append(f"temuan nomor {numbers(report['deleted'])} dihapus")
+    if report["updated"]:
+        parts.append(f"temuan nomor {numbers(report['updated'])} diubah")
+    text = ""
+    if parts:
+        text = "Perubahan: " + "; ".join(parts) + f". Total temuan aktif sekarang {remaining}."
+    if report["ignored"]:
+        text += (
+            (" " if text else "")
+            + f"Nomor {numbers(report['ignored'])} tidak ada dalam daftar sehingga diabaikan."
+        )
+    return text
 
 
 class AnalysisService:
@@ -1990,7 +2151,7 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                 raise ValueError("Riwayat percakapan tidak ditemukan.")
             current_findings = chat.get("activeFindings") or []
             history = []
-            for message in chat.get("messages", [])[-4:]:
+            for message in chat.get("messages", [])[-6:]:
                 if message.get("role") not in {"user", "assistant"}:
                     continue
                 content = message.get("text")
@@ -2002,22 +2163,12 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                 history.pop()
 
             if not _requires_structured_follow_up(message_text):
-                relevant_findings = (
-                    []
-                    if quick_chat
-                    else _select_relevant_findings(message_text, current_findings, limit=8)
-                )
-                compact_findings = [
-                    {
-                        "nomor": index + 1,
-                        "halaman_pdf": item.get("pdfPage"),
-                        "halaman_buku": item.get("bookPage"),
-                        "bagian": item.get("section"),
-                        "temuan": item.get("issue"),
-                        "saran": item.get("suggestion"),
-                    }
-                    for index, item in enumerate(relevant_findings)
-                ]
+                if quick_chat:
+                    compact_findings, context_note = [], ""
+                else:
+                    compact_findings, context_note = _follow_up_context(
+                        message_text, current_findings
+                    )
                 if quick_chat:
                     messages = [
                         {
@@ -2036,18 +2187,19 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
 PESAN TERBARU:
 {message_text}
 
-TEMUAN AKTIF YANG BOLEH DIJADIKAN DASAR:
+TEMUAN AKTIF (bernomor):
 {json.dumps(compact_findings, ensure_ascii=False)}
 
 FAKTA SISTEM:
 - Total temuan aktif saat ini: {len(current_findings)}.
-- Daftar di atas hanya konteks relevan, bukan berarti jumlah total hanya sebanyak itu.
+- {context_note}
 
 Aturan:
-- Gunakan hanya informasi dari percakapan dan temuan aktif di atas.
+- Lakukan persis apa yang diminta pengguna; jangan menambah ringkasan atau tabel yang tidak diminta.
+- Gunakan hanya informasi dari percakapan dan temuan aktif di atas, dan sebut temuan dengan nomornya.
 - Jangan mengaku telah melihat halaman atau bukti baru.
-- Bila data tidak cukup, katakan bagian yang perlu diperiksa.
-- Jangan mengubah daftar temuan pada jawaban biasa."""
+- Jika permintaan pengguna ambigu, tanyakan satu pertanyaan singkat untuk memperjelas.
+- Pada jawaban ini daftar temuan tidak berubah. Bila pengguna ingin menghapus atau mengubah temuan, minta ia menyebut nomor temuannya, misalnya "hapus temuan nomor 3"."""
                     messages = [
                         {"role": "system", "content": SYSTEM_PROMPT},
                         *history,
@@ -2086,20 +2238,26 @@ Aturan:
                 yield ndjson({"type": "complete", "message": assistant_message})
                 return
 
+            numbered_findings = _compact_findings_for_chat(current_findings)
             prompt = f"""Tanggapi perintah terbaru pengguna dalam konteks pemeriksaan publikasi BPS.
 
 PESAN TERBARU:
 {message_text}
 
-TEMUAN AKTIF SAAT INI (urutannya penting):
-{json.dumps(current_findings, ensure_ascii=False)}
+SELURUH TEMUAN AKTIF ({len(current_findings)} temuan, bernomor):
+{json.dumps(numbered_findings, ensure_ascii=False)}
 
-Aturan tindakan:
-- Jika pengguna meminta menghapus, menggabungkan, mengoreksi, atau memfilter temuan, kembalikan seluruh daftar temuan baru dan set replace_findings=true.
-- Jangan mengubah daftar temuan untuk pertanyaan biasa; set replace_findings=false dan findings=[].
-- Jika pengguna meminta finalisasi, set finalize=true.
-- Jangan mengaku memeriksa halaman yang tidak tersedia dalam konteks.
-- Jelaskan dengan ringkas dan jujur."""
+Cara mengubah temuan:
+- Jangan menulis ulang daftar temuan. Isi "edits" hanya untuk temuan yang berubah.
+- Hapus: {{"nomor": 3, "aksi": "hapus"}}.
+- Ubah: {{"nomor": 5, "aksi": "ubah", "temuan": "...", "saran": "..."}}; isi hanya kolom yang berubah (bagian, temuan, saran, tingkat, halaman_buku, perlu_verifikasi).
+- Gabung dua temuan: ubah salah satunya, lalu hapus yang lain.
+- "Tampilkan hanya" atau "sisakan" temuan tertentu: isi keep_only dengan nomor yang dipertahankan.
+- Finalisasi hanya bila pengguna memintanya: finalize=true.
+- Jika pengguna tidak jelas menyebut temuan mana (misalnya "hapus salah satu"), JANGAN mengubah apa pun: biarkan edits kosong dan tanyakan nomor temuan yang dimaksud di reply.
+- Pertanyaan biasa: edits kosong.
+
+reply wajib diisi: jawaban singkat dalam Bahasa Indonesia yang menjelaskan apa yang Anda lakukan, atau pertanyaan klarifikasi. Jangan mengaku memeriksa halaman yang tidak tersedia."""
             raw = None
             async for call_event in self._chat_json_events(
                 [
@@ -2107,11 +2265,11 @@ Aturan tindakan:
                     *history,
                     {"role": "user", "content": prompt},
                 ],
-                AIFollowUpResult.model_json_schema(),
+                AIFollowUpEdits.model_json_schema(),
                 step=1,
                 label="Menyusun jawaban",
                 detail="AI sedang meninjau instruksi dan temuan aktif",
-                num_predict=self.settings.ollama_followup_num_predict,
+                num_predict=max(1200, self.settings.ollama_followup_num_predict),
                 request_id=request_id,
                 cancel_event=cancel_event,
                 model=getattr(
@@ -2124,27 +2282,34 @@ Aturan tindakan:
                     yield ndjson(call_event)
             if raw is None:
                 raise OllamaError("Groq tidak menyelesaikan balasan.")
-            result = AIFollowUpResult.model_validate(raw)
+            result = _parse_follow_up_edits(raw)
+            revised_findings, report = _apply_follow_up_edits(current_findings, result)
+            changed = bool(report["deleted"] or report["updated"])
             saved_findings = current_findings
-            if result.replace_findings:
-                revised_findings = _dedupe_findings([
-                    item.model_dump()
-                    for item in result.findings
-                    if not _is_noop_finding(item.model_dump())
-                ])
-                saved_findings = self.database.replace_findings(
-                    chat_id, revised_findings
-                )
+            if changed:
+                saved_findings = self.database.replace_findings(chat_id, revised_findings)
             if result.finalize:
                 self.database.update_chat(chat_id, status="final")
 
-            if result.replace_findings:
+            reply = result.reply.strip()
+            change_note = _describe_follow_up_changes(report, len(saved_findings))
+            if not reply:
+                reply = change_note or (
+                    "Saya belum mengubah daftar temuan. Sebutkan nomor temuan yang "
+                    "dimaksud, misalnya \"hapus temuan nomor 3\"."
+                )
+                change_note = ""
+            if result.finalize and not changed and not change_note:
+                change_note = "Status pemeriksaan ditandai final."
+            full_reply = f"{reply}\n\n{change_note}".strip() if change_note else reply
+
+            if changed or result.finalize:
                 assistant_message = self.database.add_message(
                     chat_id,
                     role="assistant",
                     kind="findings",
                     payload={
-                        "summary": result.reply,
+                        "summary": full_reply,
                         "findings": saved_findings,
                         "status": "final" if result.finalize else chat.get("status", "draft"),
                     },
@@ -2154,7 +2319,7 @@ Aturan tindakan:
                     chat_id,
                     role="assistant",
                     kind="text",
-                    text=result.reply,
+                    text=full_reply,
                 )
             yield ndjson({"type": "complete", "message": assistant_message})
         except (AnalysisCancelled, OllamaCancelled):
@@ -2165,7 +2330,15 @@ Aturan tindakan:
                 text="Proses jawaban dibatalkan oleh pengguna.",
             )
             yield ndjson({"type": "cancelled", "message": assistant_message})
-        except (OllamaError, ValidationError, ValueError) as exc:
+        except ValidationError:
+            error_text = (
+                "Jawaban AI tidak sesuai format sehingga tidak ada temuan yang diubah. "
+                "Silakan ulangi perintah dengan menyebut nomor temuan, misalnya "
+                "\"hapus temuan nomor 3\"."
+            )
+            self.database.add_message(chat_id, "assistant", "error", text=error_text)
+            yield ndjson({"type": "error", "message": error_text})
+        except (OllamaError, ValueError) as exc:
             error_text = str(exc)
             self.database.add_message(chat_id, "assistant", "error", text=error_text)
             yield ndjson({"type": "error", "message": error_text})

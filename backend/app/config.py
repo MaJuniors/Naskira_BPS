@@ -28,9 +28,6 @@ def _load_env_file(path: Path) -> None:
 
 _load_env_file(PROJECT_DIR / ".env")
 
-_LEGACY_MODEL = os.getenv("OLLAMA_MODEL", "").strip()
-
-
 def _as_bool(value: str | None, default: bool = False) -> bool:
     if value is None:
         return default
@@ -74,25 +71,6 @@ class Settings:
     frontend_dist: Path = Path(
         os.getenv("BPS_FRONTEND_DIST") or str(PROJECT_DIR / "frontend" / "dist")
     ).resolve()
-
-    # Legacy Ollama Cloud settings. They are no longer used at runtime (the
-    # provider is Groq) and are kept only so old environment files still load.
-    ollama_base_url: str = os.getenv(
-        "OLLAMA_BASE_URL", "https://ollama.com"
-    ).rstrip("/")
-    ollama_api_key: str = os.getenv("OLLAMA_API_KEY", "").strip()
-    ollama_analysis_model: str = os.getenv(
-        "OLLAMA_ANALYSIS_MODEL", _LEGACY_MODEL or "gemma4:31b"
-    ).strip()
-    ollama_chat_model: str = os.getenv(
-        "OLLAMA_CHAT_MODEL", _LEGACY_MODEL or "gpt-oss:20b"
-    ).strip()
-    ollama_verifier_model: str = os.getenv(
-        "OLLAMA_VERIFIER_MODEL", _LEGACY_MODEL or "gpt-oss:20b"
-    ).strip()
-    ollama_model: str = os.getenv(
-        "OLLAMA_ANALYSIS_MODEL", _LEGACY_MODEL or "gemma4:31b"
-    ).strip()
 
     # Groq API (OpenAI-compatible). The key is read from the environment only.
     groq_base_url: str = os.getenv(

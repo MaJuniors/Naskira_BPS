@@ -4,7 +4,7 @@ Folder ini dapat diisi dengan file pedoman atau contoh pemantauan yang sudah
 diverifikasi. Format yang didukung: `.pdf`, `.xlsx`, `.txt`, dan `.md`.
 
 Saat backend dijalankan, file bawaan diindeks ke database dan cuplikan yang
-relevan diberikan kepada Ollama Cloud saat cross-check kandidat temuan.
+relevan diberikan kepada model AI (Groq) saat cross-check kandidat temuan.
 File publikasi biasa dan hasil chat tidak otomatis dianggap sebagai pedoman.
 
 Sumber baru sebaiknya ditambah melalui tombol **Referensi AI** agar jenisnya

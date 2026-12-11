@@ -75,8 +75,8 @@ yang dapat mengakses aplikasi. Sebelum produksi, tim pengembang harus menambah:
 - object storage bila PDF asli memang harus disimpan;
 - antrean worker bila banyak analisis berjalan bersamaan.
 
-Terakhir, versi ini mengirim cuplikan teks dan gambar halaman terpilih ke Ollama
-Cloud. Menempatkan web di server BPS tidak membuat inferensinya otomatis menjadi
+Terakhir, versi ini mengirim cuplikan teks halaman terpilih ke Groq API
+(layanan cloud). Menempatkan web di server BPS tidak membuat inferensinya otomatis menjadi
 lokal. Dokumen belum terbit hanya boleh diproses setelah penggunaan cloud
 disetujui oleh pemilik risiko/keamanan informasi BPS. Bila tidak disetujui,
 provider AI harus dialihkan ke layanan model internal BPS dan kontrak API-nya
