@@ -8,7 +8,9 @@ import EmptyChat from "../components/EmptyChat.jsx";
 import ReferenceModal from "../components/ReferenceModal.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import * as chatService from "../services/chatService.js";
-import { DEFAULT_PROMPT_ON_EMPTY } from "../utils/prompts.js";
+import { DEFAULT_PROMPT_ON_EMPTY, FOLLOW_UP_SUGGESTIONS, RESCREEN_PROMPT } from "../utils/prompts.js";
+import { loadFixedFindings, saveFixedFindings } from "../utils/doneStore.js";
+import { formatChatDate } from "../utils/format.js";
 
 function makeMessageId() {
   return `pending_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -53,6 +55,7 @@ export default function ChatPage() {
     storagePersistent: null,
     storageMode: "checking",
   });
+  const [fixedFindings, setFixedFindings] = useState(loadFixedFindings);
   const messagesEndRef = useRef(null);
   const activeRequestControllerRef = useRef(null);
   const cancelRequestedRef = useRef(false);
@@ -103,6 +106,50 @@ export default function ChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [allMessages.length, processing.step, processing.detail, processing.findingCount]);
 
+  const activeFindingsCount = useMemo(() => {
+    const saved = activeChat?.messages || [];
+    for (let index = saved.length - 1; index >= 0; index -= 1) {
+      if (saved[index].kind === "findings") return (saved[index].findings || []).length;
+    }
+    return 0;
+  }, [activeChat]);
+  const hasFindings = activeFindingsCount > 0;
+
+  const fixedByChat = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(fixedFindings).map(([chatId, keys]) => [
+          chatId,
+          Object.values(keys || {}).filter(Boolean).length,
+        ])
+      ),
+    [fixedFindings]
+  );
+
+  const handleToggleFixed = (findingId) => {
+    if (!activeChat?.id) return;
+    setFixedFindings((current) => {
+      const chatMarks = { ...(current[activeChat.id] || {}) };
+      if (chatMarks[findingId]) delete chatMarks[findingId];
+      else chatMarks[findingId] = true;
+      const next = { ...current, [activeChat.id]: chatMarks };
+      saveFixedFindings(next);
+      return next;
+    });
+  };
+
+  const chatSubtitle = activeChat
+    ? [
+        activeChat.fileName,
+        activeChat.analysisState?.totalPages
+          ? `${activeChat.analysisState.totalPages} halaman`
+          : null,
+        activeChat.date ? `diperbarui ${formatChatDate(activeChat.date)}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+
   const filteredChatSummaries = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     if (!query) return chatSummaries;
@@ -140,6 +187,13 @@ export default function ChatPage() {
     try {
       await chatService.deleteChat(chatId);
       if (activeChat?.id === chatId) setActiveChat(null);
+      setFixedFindings((current) => {
+        if (!current[chatId]) return current;
+        const next = { ...current };
+        delete next[chatId];
+        saveFixedFindings(next);
+        return next;
+      });
       await refreshHistory();
       showToast("Riwayat berhasil dihapus.", "success");
     } catch (error) {
@@ -321,6 +375,7 @@ export default function ChatPage() {
         onClose={() => setSidebarOpen(false)}
         storagePersistent={appConfig.storagePersistent}
         storageMode={appConfig.storageMode}
+        fixedByChat={fixedByChat}
       />
 
       <div className="chat-main">
@@ -329,13 +384,22 @@ export default function ChatPage() {
           onOpenReferences={() => setReferenceModalOpen(true)}
           onRefreshHealth={refreshHealth}
           chatTitle={activeChat?.title}
+          chatSubtitle={chatSubtitle}
           health={health}
+          hasFindings={hasFindings}
+          busy={isSending}
+          onRescreen={() => handleSend({ text: RESCREEN_PROMPT, file: null })}
+          onExport={handleExport}
         />
 
         <div className="chat-scroll-area">
           <div className="chat-content-inner">
             {allMessages.length === 0 ? (
-              <EmptyChat />
+              <EmptyChat
+                onPickFile={(file) => handleSend({ text: "", file })}
+                maxFileMb={appConfig.maxFileMb || 4}
+                disabled={isSending}
+              />
             ) : (
               <div className="chat-message-list">
                 {allMessages.map((message) =>
@@ -353,7 +417,14 @@ export default function ChatPage() {
                       mode={processing.mode}
                     />
                   ) : (
-                    <ChatMessage key={message.id} message={message} onExport={handleExport} />
+                    <ChatMessage
+                      key={message.id}
+                      message={message}
+                      onExport={handleExport}
+                      onAsk={isSending ? undefined : (text) => handleSend({ text, file: null })}
+                      fixed={fixedFindings[activeChat?.id] || {}}
+                      onToggleFixed={activeChat?.id ? handleToggleFixed : undefined}
+                    />
                   )
                 )}
                 <div ref={messagesEndRef} />
@@ -369,6 +440,7 @@ export default function ChatPage() {
           onCancel={handleCancel}
           isCancelling={isCancelling}
           maxFileMb={appConfig.maxFileMb || 4}
+          suggestions={hasFindings ? FOLLOW_UP_SUGGESTIONS : []}
         />
       </div>
 

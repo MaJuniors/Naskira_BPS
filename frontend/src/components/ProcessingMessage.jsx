@@ -25,6 +25,7 @@ export default function ProcessingMessage({
   const safeIndex = Math.min(activeStepIndex, steps.length - 1);
   return (
     <div className="chat-row chat-row-assistant">
+      <img className="chat-avatar" src="/naskira-icon.png" alt="" />
       <div className="chat-bubble chat-bubble-assistant processing-bubble">
         <div className="processing-steps">
           {steps.map((step, index) => {

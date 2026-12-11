@@ -96,20 +96,19 @@ Referensi resmi platform:
 
 ## Pembagian peran dua model
 
-| Peran | Default | Alasan |
+| Peran | Variabel | Default |
 |---|---|---|
-| Pencarian kandidat dan visual | `gemma4:31b` | Multimodal; membaca teks dan gambar halaman kompleks |
-| Cross-check teks | `gpt-oss:20b` | Penalaran teks untuk menyaring kandidat |
-| Chat/follow-up | `gpt-oss:20b` | Respons streaming dengan konteks ringkas |
+| Pencarian kandidat | `GROQ_ANALYSIS_MODEL` | `openai/gpt-oss-20b` |
+| Cross-check (verifier) | `GROQ_VERIFIER_MODEL` | `openai/gpt-oss-20b` |
+| Chat/follow-up | `GROQ_CHAT_MODEL` | `openai/gpt-oss-20b` |
 
-Klaim visual tetap diverifikasi oleh Gemma karena GPT-OSS 20B bersifat teks.
-Direct Ollama Cloud API menggunakan identifier tanpa akhiran CLI `-cloud`.
-`OLLAMA_MODEL` masih diterima sebagai fallback untuk deployment lama, tetapi
-konfigurasi baru sebaiknya memakai tiga variabel model di atas.
+ID model Groq wajib memakai bentuk lengkap seperti `openai/gpt-oss-20b`;
+bentuk gaya Ollama seperti `gpt-oss:20b` dipetakan otomatis. Hasil JSON dari
+model divalidasi dengan schema Pydantic di backend sebelum temuan disimpan.
 
-Ollama Cloud belum mendukung field Structured Outputs/JSON Schema. Karena itu,
-aplikasi meminta satu objek JSON melalui kontrak prompt, lalu memvalidasi hasil
-dengan schema Pydantic di backend sebelum temuan dapat disimpan atau ditampilkan.
+Pada chat lanjutan, perintah mengubah temuan (misalnya "hapus temuan nomor 3")
+dijawab model sebagai daftar perubahan per nomor, lalu backend menerapkannya.
+Temuan yang tidak disebut tetap utuh.
 
 ## Cara kerja analisis
 
@@ -179,7 +178,7 @@ review, rollback, dan CI/CD. `Dockerfile` sudah disiapkan untuk pilot pada
 container/VM/OpenShift. Kebutuhan PostgreSQL, HTTPS, secret, SSO, jaringan,
 retensi, dan batas keamanan produksi dijelaskan di [DEPLOY_BPS.md](DEPLOY_BPS.md).
 
-## Menjalankan secara lokal tanpa Ollama
+## Menjalankan secara lokal
 
 Persyaratan: Python 3.11/3.12 dan Node.js 20+.
 
@@ -215,7 +214,8 @@ Vite meneruskan `/api` ke FastAPI port 8000.
 Lihat `.env.example`. Pengaturan yang paling sering diubah:
 
 - `GROQ_API_KEY`, `GROQ_ANALYSIS_MODEL`, `GROQ_CHAT_MODEL`, dan
-  `GROQ_VERIFIER_MODEL` (variabel `OLLAMA_*` lama tidak dipakai lagi);
+  `GROQ_VERIFIER_MODEL`. Variabel `OLLAMA_TIMEOUT_SECONDS` dan
+  `OLLAMA_*_NUM_PREDICT` masih dipakai sebagai batas waktu dan token Groq;
 - `MAX_FILE_MB` (maksimal 50) dan `BLOB_READ_WRITE_TOKEN` untuk upload besar;
 - `DATABASE_URL` untuk penyimpanan persisten di Vercel;
 - `MAX_ANALYSIS_PAGES` untuk membatasi demo;
@@ -233,7 +233,8 @@ vercel.json                     konfigurasi deployment
 frontend/                       React + Vite
 backend/app/main.py             route API dan static frontend
 backend/app/analysis_service.py pipeline kandidat, RAG, cross-check, cancel
-backend/app/ollama_provider.py  direct Ollama Cloud API + streaming
+backend/app/groq_provider.py    klien Groq API + streaming + retry 429
+backend/app/ollama_provider.py  kelas dasar provider (error, pembatalan) dan klien Ollama lama
 backend/app/database.py         SQLite lokal/preview
 backend/app/postgres_database.py Postgres persisten opsional
 backend/app/knowledge_service.py parser dan indeks referensi

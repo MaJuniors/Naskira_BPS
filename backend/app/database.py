@@ -198,10 +198,6 @@ class Database:
             )
         return self.get_chat(chat_id)
 
-    def chat_exists(self, chat_id: str) -> bool:
-        with self.connect() as db:
-            return db.execute("SELECT 1 FROM chats WHERE id=?", (chat_id,)).fetchone() is not None
-
     def update_chat(self, chat_id: str, **fields) -> None:
         allowed = {
             "title", "status", "file_name", "model", "analysis_status",
@@ -789,21 +785,6 @@ class Database:
             if len(selected) >= limit:
                 break
         return selected
-
-    def get_finalized_examples(self, limit: int = 12) -> list[dict]:
-        with self.connect() as db:
-            rows = db.execute(
-                """
-                SELECT f.*, c.title
-                FROM findings f
-                JOIN chats c ON c.id=f.chat_id
-                WHERE c.status='final'
-                ORDER BY c.updated_at DESC, f.ordinal
-                LIMIT ?
-                """,
-                (limit,),
-            ).fetchall()
-        return [dict(row) for row in rows]
 
 
 __all__ = ["Database", "new_id", "utc_now"]

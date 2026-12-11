@@ -10,6 +10,7 @@ export default function ChatComposer({
   onCancel,
   isCancelling = false,
   maxFileMb = 4,
+  suggestions = [],
 }) {
   const [text, setText] = useState("");
   const [file, setFile] = useState(null);
@@ -69,6 +70,20 @@ export default function ChatComposer({
 
   return (
     <div className="composer-wrap">
+      {suggestions.length > 0 && !disabled && (
+        <div className="composer-suggestions" aria-label="Saran pertanyaan">
+          {suggestions.map((suggestion) => (
+            <button
+              key={suggestion}
+              type="button"
+              className="composer-suggestion"
+              onClick={() => onSend({ text: suggestion, file: null })}
+            >
+              {suggestion}
+            </button>
+          ))}
+        </div>
+      )}
       <div
         className={`composer${isDragging ? " composer-dragging" : ""}`}
         onDragOver={(e) => {
@@ -113,7 +128,7 @@ export default function ChatComposer({
           <textarea
             ref={textareaRef}
             className="composer-textarea"
-            placeholder="Tulis pesan atau unggah PDF publikasi..."
+            placeholder="Tanya pedoman atau unggah PDF..."
             rows={1}
             value={text}
             disabled={disabled}

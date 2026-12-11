@@ -3,15 +3,17 @@ import FileAttachment from "./FileAttachment.jsx";
 import FindingsMessage from "./FindingsMessage.jsx";
 import { formatTime } from "../utils/format.js";
 
-export default function ChatMessage({ message, onExport }) {
+export default function ChatMessage({ message, onExport, onAsk, fixed, onToggleFixed }) {
   const isUser = message.role === "user";
   const isError = message.kind === "error";
+  const isFindings = message.kind === "findings";
   return (
     <div className={`chat-row ${isUser ? "chat-row-user" : "chat-row-assistant"}`}>
+      {!isUser && <img className="chat-avatar" src="/naskira-icon.png" alt="" />}
       <div
         className={`chat-bubble ${
           isUser ? "chat-bubble-user" : isError ? "chat-bubble-error" : "chat-bubble-assistant"
-        }`}
+        }${isFindings ? " chat-bubble-findings" : ""}`}
       >
         {message.kind === "typing" ? (
           <div className="typing-indicator">
@@ -21,17 +23,20 @@ export default function ChatMessage({ message, onExport }) {
           </div>
         ) : (
           <>
-            {message.text && <p className="chat-bubble-text">{message.text}</p>}
             {message.file && (
               <div className="chat-bubble-file">
                 <FileAttachment file={message.file} compact />
               </div>
             )}
-            {message.kind === "findings" && (
+            {message.text && !isFindings && <p className="chat-bubble-text">{message.text}</p>}
+            {isFindings && (
               <FindingsMessage
-                summary={message.summary}
+                summary={message.summary || message.text}
                 findings={message.findings || []}
                 onExport={onExport}
+                onAsk={onAsk}
+                fixed={fixed}
+                onToggleFixed={onToggleFixed}
               />
             )}
           </>

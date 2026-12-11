@@ -23,17 +23,18 @@ export default function ChatSidebar({
   onClose,
   storagePersistent,
   storageMode,
+  fixedByChat = {},
 }) {
   return (
     <>
       {isOpen && <div className="sidebar-overlay" onClick={onClose} />}
       <aside className={`chat-sidebar${isOpen ? " is-open" : ""}`}>
         <div className="sidebar-brand">
-          <img
-            className="sidebar-brand-image"
-            src="/naskira-brand.webp"
-            alt="Naskira — Asisten Standardisasi Publikasi BPS"
-          />
+          <img className="sidebar-brand-icon" src="/naskira-icon.png" alt="" />
+          <div>
+            <div className="sidebar-brand-name">NASKIRA</div>
+            <div className="sidebar-brand-tagline">Asisten Standardisasi Publikasi BPS</div>
+          </div>
         </div>
 
         <div className="sidebar-new-chat-wrap">
@@ -73,11 +74,27 @@ export default function ChatSidebar({
                     <span className="sidebar-history-item-meta">
                       {chat.status === "final" ? <FileCheck2 size={12} /> : <FileClock size={12} />}
                       {formatChatDate(chat.date)}
-                      {chat.findingCount > 0 ? ` · ${chat.findingCount} temuan` : ""}
                       {chat.analysisState?.runCount > 1
                         ? ` · ${chat.analysisState.runCount}x diperiksa`
                         : ""}
                     </span>
+                    {chat.findingCount > 0 && (
+                      <span className="sidebar-history-progress">
+                        <span className="sidebar-history-progress-track" aria-hidden="true">
+                          <span
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.round(
+                                  ((fixedByChat[chat.id] || 0) / chat.findingCount) * 100
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </span>
+                        {Math.min(fixedByChat[chat.id] || 0, chat.findingCount)}/{chat.findingCount} beres
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"

@@ -1,5 +1,5 @@
 import React from "react";
-import { BookOpenText, Menu, RefreshCw } from "lucide-react";
+import { BookOpenText, Download, Menu, RefreshCw, RotateCcw } from "lucide-react";
 
 function statusText(ai) {
   if (!ai || ai.status === "checking") return "Memeriksa AI...";
@@ -16,7 +16,12 @@ export default function ChatHeader({
   onOpenReferences,
   onRefreshHealth,
   chatTitle,
+  chatSubtitle,
   health,
+  hasFindings = false,
+  busy = false,
+  onRescreen,
+  onExport,
 }) {
   const ai = health?.ai || { status: "checking" };
   return (
@@ -31,15 +36,41 @@ export default function ChatHeader({
           <Menu size={20} />
         </button>
         <div className="chat-header-heading">
-          <div className="chat-header-title">Naskira</div>
-          {chatTitle && <div className="chat-header-subtitle">{chatTitle}</div>}
+          <div className="chat-header-title">{chatTitle || "Naskira"}</div>
+          {chatSubtitle && <div className="chat-header-subtitle">{chatSubtitle}</div>}
         </div>
       </div>
       <div className="chat-header-actions">
+        {hasFindings && (
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm chat-header-action"
+              onClick={onRescreen}
+              disabled={busy}
+              aria-label="Periksa ulang"
+              title="Periksa ulang PDF untuk mencari temuan yang terlewat"
+            >
+              <RotateCcw size={14} />
+              <span>Periksa ulang</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-orange btn-sm chat-header-action"
+              onClick={onExport}
+              disabled={busy}
+              aria-label="Export Excel"
+            >
+              <Download size={14} />
+              <span>Export Excel</span>
+            </button>
+          </>
+        )}
         <button
           type="button"
           className="chat-header-reference-btn"
           onClick={onOpenReferences}
+          aria-label="Referensi"
           title="Kelola sumber pedoman dan contoh pemantauan"
         >
           <BookOpenText size={15} />

@@ -30,10 +30,25 @@ class AIBatchResult(BaseModel):
     findings: list[AIFinding] = Field(default_factory=list, max_length=30)
 
 
-class AIFollowUpResult(BaseModel):
-    reply: str = Field(min_length=1, max_length=5000)
-    replace_findings: bool = False
-    findings: list[AIFinding] = Field(default_factory=list, max_length=200)
+class AIFindingEdit(BaseModel):
+    """One change to an existing finding, addressed by its 1-based number."""
+
+    nomor: int = Field(ge=1)
+    aksi: Literal["hapus", "ubah"] = "ubah"
+    bagian: str | None = Field(default=None, max_length=120)
+    temuan: str | None = Field(default=None, max_length=2400)
+    saran: str | None = Field(default=None, max_length=2400)
+    tingkat: Literal["urgent", "major", "minor"] | None = None
+    halaman_buku: str | None = Field(default=None, max_length=40)
+    perlu_verifikasi: bool | None = None
+
+
+class AIFollowUpEdits(BaseModel):
+    """Follow-up answer that edits findings by number instead of echoing them."""
+
+    reply: str = Field(default="", max_length=5000)
+    edits: list[AIFindingEdit] = Field(default_factory=list, max_length=200)
+    keep_only: list[int] = Field(default_factory=list, max_length=200)
     finalize: bool = False
 
 
