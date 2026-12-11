@@ -8,7 +8,7 @@ function statusText(ai) {
   if (ai.status === "authentication_error") return "API key ditolak";
   if (ai.status === "missing_model") return "Model Cloud tidak tersedia";
   if (ai.status === "backend_offline") return "Backend belum berjalan";
-  return "Ollama Cloud belum terhubung";
+  return "Groq belum terhubung";
 }
 
 export default function ChatHeader({

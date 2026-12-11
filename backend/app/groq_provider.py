@@ -330,6 +330,8 @@ class GroqProvider(OllamaProvider):
         payload: dict,
         request_id: str | None,
     ):
+        if not self.api_key:
+            raise OllamaError("GROQ_API_KEY belum diatur pada backend.")
         try:
             response = urllib.request.urlopen(
                 self._request(

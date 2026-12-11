@@ -59,9 +59,9 @@ def settings():
         ollama_num_predict=2048,
         ollama_followup_num_predict=320,
         ollama_quick_num_predict=96,
-        ollama_analysis_model="gemma4:31b",
-        ollama_chat_model="gpt-oss:20b",
-        ollama_verifier_model="gpt-oss:20b",
+        groq_analysis_model="openai/gpt-oss-20b",
+        groq_chat_model="openai/gpt-oss-20b",
+        groq_verifier_model="openai/gpt-oss-120b",
         rag_max_chunks=8,
         rag_chunk_chars=900,
         crosscheck_enabled=True,
@@ -123,8 +123,11 @@ class RescreenFlowTests(unittest.IsolatedAsyncioTestCase):
             saved = database.get_chat(chat["id"])
             self.assertEqual(len(saved["activeFindings"]), 2)
             self.assertTrue(any(event["type"] == "complete" for event in events))
-            self.assertIn("gemma4:31b", provider.models)
-            self.assertIn("gpt-oss:20b", provider.models)
+            # Analysis and verification are routed to the configured Groq IDs;
+            # no Ollama-style ID such as "gpt-oss:20b" may reach the provider.
+            self.assertIn("openai/gpt-oss-20b", provider.models)
+            self.assertIn("openai/gpt-oss-120b", provider.models)
+            self.assertFalse(any(":" in str(model) for model in provider.models))
             self.assertEqual(saved["analysisState"]["runCount"], 1)
 
 

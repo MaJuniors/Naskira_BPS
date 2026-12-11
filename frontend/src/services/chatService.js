@@ -1,11 +1,55 @@
 const API_BASE = (import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
+const BLOB_MULTIPART_THRESHOLD = 5 * 1024 * 1024;
 
 async function parseError(response) {
   try {
     const payload = await response.json();
     return payload.detail || payload.message || `Permintaan gagal (${response.status}).`;
   } catch {
+    if (response.status === 413) {
+      return "File terlalu besar untuk dikirim langsung ke server. Aktifkan upload Vercel Blob atau gunakan PDF yang lebih kecil.";
+    }
+    if (response.status === 404) {
+      return "Endpoint API tidak ditemukan di server (404). Periksa konfigurasi deployment.";
+    }
     return `Permintaan gagal (${response.status}).`;
+  }
+}
+
+function blobSafeName(name) {
+  const base = (name || "publikasi.pdf")
+    .replace(/\.pdf$/i, "")
+    .normalize("NFKD")
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+  return `${base || "publikasi"}.pdf`;
+}
+
+async function uploadPdfToBlob(chatId, file, { signal, onUploadProgress } = {}) {
+  try {
+    // Loaded only when a large-PDF upload actually happens.
+    const { upload: uploadToBlob } = await import("@vercel/blob/client");
+    const result = await uploadToBlob(
+      `naskira-uploads/${chatId}/${blobSafeName(file.name)}`,
+      file,
+      {
+        access: "private",
+        contentType: "application/pdf",
+        handleUploadUrl: `${API_BASE}/api/uploads/blob-token`,
+        clientPayload: JSON.stringify({ chatId }),
+        multipart: file.size > BLOB_MULTIPART_THRESHOLD,
+        abortSignal: signal,
+        onUploadProgress: onUploadProgress
+          ? ({ percentage }) => onUploadProgress(Math.round(percentage || 0))
+          : undefined,
+      }
+    );
+    return result.pathname;
+  } catch (error) {
+    if (error?.name === "AbortError" || signal?.aborted) throw error;
+    const detail = (error?.message || "").replace(/^Vercel Blob:\s*/, "");
+    throw new Error(`Upload PDF ke penyimpanan gagal${detail ? `: ${detail}` : "."}`);
   }
 }
 
@@ -48,10 +92,24 @@ export function cancelAnalysis(chatId) {
   return request(`/api/chats/${encodeURIComponent(chatId)}/cancel`, { method: "POST" });
 }
 
-export async function sendMessage(chatId, message, file, onEvent, { signal } = {}) {
+export async function sendMessage(
+  chatId,
+  message,
+  file,
+  onEvent,
+  { signal, uploadMode = "direct", onUploadProgress } = {}
+) {
   const body = new FormData();
   body.append("message", message || "");
-  if (file) body.append("file", file, file.name);
+  if (file && uploadMode === "blob") {
+    // PDFs up to 50 MB go straight from the browser to private Vercel Blob
+    // storage; the function then receives only a small reference.
+    const pathname = await uploadPdfToBlob(chatId, file, { signal, onUploadProgress });
+    body.append("blob_pathname", pathname);
+    body.append("file_name", file.name);
+  } else if (file) {
+    body.append("file", file, file.name);
+  }
 
   const response = await fetch(
     `${API_BASE}/api/chats/${encodeURIComponent(chatId)}/messages/stream`,

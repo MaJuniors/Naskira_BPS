@@ -226,11 +226,26 @@ def _classify_page(page, blocks: list[PdfTextBlock], text: str) -> tuple[str, bo
 
 def validate_pdf(path: Path) -> None:
     try:
-        header = path.read_bytes()[:5]
+        with path.open("rb") as source:
+            header = source.read(5)
     except OSError as exc:
         raise InvalidPdfError("File PDF tidak dapat dibaca.") from exc
     if header != b"%PDF-":
         raise InvalidPdfError("Lampiran bukan file PDF yang valid.")
+    try:
+        with fitz.open(path) as document:
+            if document.needs_pass:
+                raise InvalidPdfError(
+                    "PDF dilindungi kata sandi. Buka proteksinya lalu unggah ulang."
+                )
+            if document.page_count < 1:
+                raise InvalidPdfError("PDF tidak memiliki halaman yang dapat dibaca.")
+    except InvalidPdfError:
+        raise
+    except Exception as exc:
+        raise InvalidPdfError(
+            "PDF rusak atau tidak dapat dibuka. Simpan ulang PDF lalu coba lagi."
+        ) from exc
 
 
 BOOK_PAGE_NOT_DETECTED = "Tidak tercantum/tidak terdeteksi"

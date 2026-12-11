@@ -1529,7 +1529,7 @@ Kolom evidence harus berupa kutipan atau deskripsi visual singkat yang benar-ben
                                 yield ndjson(call_event)
                         if raw is None:
                             raise OllamaError(
-                                "Ollama tidak menyelesaikan percobaan ulang."
+                                "Groq tidak menyelesaikan percobaan ulang."
                             )
                     except (OllamaError, ValidationError) as retry_exc:
                         failed_batches.append(
@@ -1555,7 +1555,7 @@ Kolom evidence harus berupa kutipan atau deskripsi visual singkat yang benar-ben
                         continue
 
                 if raw is None:
-                    raise OllamaError("Ollama tidak menyelesaikan kelompok pemeriksaan.")
+                    raise OllamaError("Groq tidak menyelesaikan kelompok pemeriksaan.")
                 try:
                     result = AIBatchResult.model_validate(raw)
                 except ValidationError as exc:
@@ -1814,7 +1814,7 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
             if completed_batches == 0 and failed_batches:
                 first_failure = failed_batches[0]
                 raise OllamaError(
-                    "Semua kelompok gagal diproses oleh Ollama Cloud. "
+                    "Semua kelompok gagal diproses oleh Groq. "
                     f"Penyebab pertama: {first_failure[:700]}"
                 )
 
@@ -1969,7 +1969,7 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                     "step": 0,
                     "label": "Menyiapkan jawaban",
                     "detail": (
-                        "Mengirim pesan singkat ke Ollama Cloud"
+                        "Mengirim pesan singkat ke Groq"
                         if quick_chat
                         else "Memilih konteks percakapan yang relevan"
                     ),
@@ -2048,7 +2048,7 @@ Aturan:
                     messages,
                     step=1,
                     label="Menyusun jawaban",
-                    detail="Ollama Cloud sedang menulis jawaban",
+                    detail="Groq sedang menulis jawaban",
                     request_id=request_id,
                     cancel_event=cancel_event,
                     num_predict=(
@@ -2066,7 +2066,7 @@ Aturan:
                 self._raise_if_cancelled(cancel_event)
                 reply = "".join(chunks).strip()
                 if not reply:
-                    raise OllamaError("Ollama Cloud tidak menyelesaikan balasan.")
+                    raise OllamaError("Groq tidak menyelesaikan balasan.")
                 assistant_message = self.database.add_message(
                     chat_id,
                     role="assistant",
@@ -2113,7 +2113,7 @@ Aturan tindakan:
                 else:
                     yield ndjson(call_event)
             if raw is None:
-                raise OllamaError("Ollama Cloud tidak menyelesaikan balasan.")
+                raise OllamaError("Groq tidak menyelesaikan balasan.")
             result = AIFollowUpResult.model_validate(raw)
             saved_findings = current_findings
             if result.replace_findings:

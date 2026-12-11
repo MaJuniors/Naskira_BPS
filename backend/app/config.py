@@ -37,6 +37,21 @@ def _as_bool(value: str | None, default: bool = False) -> bool:
     return value.strip().casefold() in {"1", "true", "yes", "on", "ya"}
 
 
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+
+# Ollama-style IDs that were used before the Groq migration. Groq rejects them,
+# so they are mapped to the Groq ID instead of being sent to the API.
+_OLLAMA_TO_GROQ_MODEL = {
+    "gpt-oss:20b": "openai/gpt-oss-20b",
+    "gpt-oss:120b": "openai/gpt-oss-120b",
+}
+
+
+def _groq_model(name: str) -> str:
+    value = (os.getenv(name) or "").strip() or DEFAULT_GROQ_MODEL
+    return _OLLAMA_TO_GROQ_MODEL.get(value, value)
+
+
 def _csv(value: str | None) -> tuple[str, ...]:
     return tuple(item.strip().rstrip("/") for item in (value or "").split(",") if item.strip())
 
@@ -60,50 +75,38 @@ class Settings:
         os.getenv("BPS_FRONTEND_DIST") or str(PROJECT_DIR / "frontend" / "dist")
     ).resolve()
 
-    # Direct Ollama Cloud native API. Direct API identifiers do not use the
-    # CLI-only "-cloud" suffix.
-
-    # Ollama Cloud configuration (kept for rollback)
+    # Legacy Ollama Cloud settings. They are no longer used at runtime (the
+    # provider is Groq) and are kept only so old environment files still load.
     ollama_base_url: str = os.getenv(
         "OLLAMA_BASE_URL", "https://ollama.com"
     ).rstrip("/")
     ollama_api_key: str = os.getenv("OLLAMA_API_KEY", "").strip()
-
     ollama_analysis_model: str = os.getenv(
         "OLLAMA_ANALYSIS_MODEL", _LEGACY_MODEL or "gemma4:31b"
     ).strip()
     ollama_chat_model: str = os.getenv(
-        "OLLAMA_CHAT_MODEL", _LEGACY_MODEL or "openai/gpt-oss-20b"
+        "OLLAMA_CHAT_MODEL", _LEGACY_MODEL or "gpt-oss:20b"
     ).strip()
     ollama_verifier_model: str = os.getenv(
-        "OLLAMA_VERIFIER_MODEL", _LEGACY_MODEL or "openai/gpt-oss-20b"
+        "OLLAMA_VERIFIER_MODEL", _LEGACY_MODEL or "gpt-oss:20b"
     ).strip()
     ollama_model: str = os.getenv(
         "OLLAMA_ANALYSIS_MODEL", _LEGACY_MODEL or "gemma4:31b"
     ).strip()
 
-    # Groq API configuration
+    # Groq API (OpenAI-compatible). The key is read from the environment only.
     groq_base_url: str = os.getenv(
-        "GROQ_BASE_URL",
-        "https://api.groq.com/openai/v1"
+        "GROQ_BASE_URL", "https://api.groq.com/openai/v1"
     ).rstrip("/")
-    groq_api_key: str = os.getenv(
-        "GROQ_API_KEY", ""
-    ).strip()
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "").strip()
 
-    # Groq model assignments
-    groq_analysis_model = os.getenv(
-        "GROQ_ANALYSIS_MODEL","openai/gpt-oss-20b"
-    ).strip()
+    # Groq model IDs must use the full Groq form, e.g. "openai/gpt-oss-20b".
+    groq_analysis_model: str = _groq_model("GROQ_ANALYSIS_MODEL")
+    groq_chat_model: str = _groq_model("GROQ_CHAT_MODEL")
+    groq_verifier_model: str = _groq_model("GROQ_VERIFIER_MODEL")
 
-    groq_chat_model = os.getenv(
-        "GROQ_CHAT_MODEL","openai/gpt-oss-20b"
-    ).strip()
-
-    groq_verifier_model = os.getenv(
-        "GROQ_VERIFIER_MODEL","openai/gpt-oss-20b"
-    ).strip()
-
+    # These tuning names predate the Groq migration; the Groq provider uses
+    # them for timeout and max_completion_tokens.
     ollama_timeout_seconds: int = max(15, int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "90")))
     ollama_num_ctx: int = max(4096, int(os.getenv("OLLAMA_NUM_CTX", "16384")))
     ollama_num_predict: int = max(1024, int(os.getenv("OLLAMA_NUM_PREDICT", "4096")))
@@ -120,10 +123,19 @@ class Settings:
     database_url: str = os.getenv("DATABASE_URL", "").strip()
     cors_origins: tuple[str, ...] = _csv(os.getenv("CORS_ORIGINS"))
 
-    # A Vercel Function accepts at most 4.5 MB request bodies. Multipart adds
-    # overhead, therefore the safe default there is 4 MB.
-    max_file_mb: int = max(
-        1, int(os.getenv("MAX_FILE_MB", "4" if IS_VERCEL else "50"))
+    # Maximum PDF size for publication analysis.
+    max_file_mb: int = max(1, min(50, int(os.getenv("MAX_FILE_MB", "50"))))
+    # Largest body that may be sent straight to the function. Vercel Functions
+    # reject request bodies above 4.5 MB, so 4 MB leaves room for multipart
+    # overhead. Larger PDFs go browser -> Vercel Blob (see blob_upload.py).
+    direct_upload_max_mb: int = max(
+        1, int(os.getenv("DIRECT_UPLOAD_MAX_MB", "4" if IS_VERCEL else "50"))
+    )
+    blob_read_write_token: str = os.getenv("BLOB_READ_WRITE_TOKEN", "").strip()
+    blob_access: str = (
+        "public"
+        if os.getenv("BLOB_ACCESS", "private").strip().casefold() == "public"
+        else "private"
     )
     first_batch_pages: int = max(1, int(os.getenv("FIRST_BATCH_PAGES", "3")))
     pages_per_batch: int = max(1, int(os.getenv("PAGES_PER_BATCH", "6")))
@@ -142,7 +154,9 @@ class Settings:
 
     # Visual pages are selected by layout complexity rather than only by page
     # number. Limits below cap cost per batch/document.
-    visual_analysis: bool = _as_bool(os.getenv("VISUAL_ANALYSIS"), True)
+    # Off by default: the default Groq model (openai/gpt-oss-20b) is text-only.
+    # Enable only with a Groq vision model as GROQ_ANALYSIS_MODEL.
+    visual_analysis: bool = _as_bool(os.getenv("VISUAL_ANALYSIS"), False)
     visual_max_pages: int = max(0, int(os.getenv("VISUAL_MAX_PAGES", "12")))
     visual_pages_per_batch: int = max(
         1, min(3, int(os.getenv("VISUAL_PAGES_PER_BATCH", "2")))
@@ -166,8 +180,29 @@ class Settings:
         return self.data_dir / "uploads"
 
     @property
+    def blob_upload_enabled(self) -> bool:
+        return bool(self.blob_read_write_token)
+
+    @property
+    def upload_mode(self) -> str:
+        return "blob" if self.blob_upload_enabled else "direct"
+
+    @property
+    def direct_upload_mb(self) -> int:
+        return min(self.max_file_mb, self.direct_upload_max_mb)
+
+    @property
+    def pdf_max_mb(self) -> int:
+        """Effective PDF limit for the chat, given the available upload path."""
+        return self.max_file_mb if self.blob_upload_enabled else self.direct_upload_mb
+
+    @property
     def max_file_bytes(self) -> int:
         return self.max_file_mb * 1024 * 1024
+
+    @property
+    def direct_upload_bytes(self) -> int:
+        return self.direct_upload_mb * 1024 * 1024
 
     @property
     def storage_mode(self) -> str:
