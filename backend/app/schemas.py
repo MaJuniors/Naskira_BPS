@@ -49,9 +49,17 @@ def _clean_ai_field(value: object, redundant_label: str | None = None) -> str:
     return text
 
 
+_LAYOUT_MARKER_RE = re.compile(r"\[\s*(?:BLOK|BARIS)\b[^\]]*\]\s*", re.IGNORECASE)
+
+
+def strip_layout_markers(value: object) -> str:
+    """Remove internal extractor markers such as ``[BLOK 1 | x=.. | y=..]``."""
+    return _LAYOUT_MARKER_RE.sub("", str(value or ""))
+
+
 def _clean_evidence_field(value: object) -> str:
     """Preserve spaces and Unicode punctuation that may be the evidence."""
-    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = strip_layout_markers(value).replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"[\n\t]+", " ", text).strip()
     return re.sub(
         r"^\**\s*Bukti\s*:\s*\**\s*",
@@ -91,7 +99,7 @@ def finding_to_frontend(finding: AIFinding | dict, *, finding_id: str | None = N
             data.get("evidence_source") or data.get("evidenceSource") or "text"
         ),
         "evidenceRegion": _clean_ai_field(
-            data.get("evidence_region") or data.get("evidenceRegion")
+            strip_layout_markers(data.get("evidence_region") or data.get("evidenceRegion"))
         ),
         "confidence": str(data.get("confidence") or "medium"),
     }
@@ -125,7 +133,9 @@ def finding_to_internal(finding: dict) -> dict:
             finding.get("evidence_source") or finding.get("evidenceSource") or "text"
         ),
         "evidence_region": _clean_ai_field(
-            finding.get("evidence_region") or finding.get("evidenceRegion")
+            strip_layout_markers(
+                finding.get("evidence_region") or finding.get("evidenceRegion")
+            )
         ),
         "confidence": str(finding.get("confidence") or "medium"),
     }

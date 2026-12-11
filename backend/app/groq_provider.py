@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import socket
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -12,6 +13,25 @@ from .ollama_provider import OllamaCancelled, OllamaError, OllamaProvider
 
 class GroqProvider(OllamaProvider):
     """Groq OpenAI-compatible provider for Naskira."""
+
+    # Groq answers 429 with a Retry-After header when the per-minute token or
+    # request budget is used up. Waiting briefly is much cheaper than failing
+    # the whole page group and re-running it as a compact retry.
+    rate_limit_retries = 3
+    max_rate_limit_wait_seconds = 30.0
+
+    @staticmethod
+    def _retry_after_seconds(exc: urllib.error.HTTPError, attempt: int) -> float:
+        header = ""
+        try:
+            header = (exc.headers or {}).get("retry-after", "") or ""
+        except Exception:
+            header = ""
+        try:
+            value = float(header)
+        except (TypeError, ValueError):
+            value = 2.0 * (2**attempt)
+        return max(0.5, value)
 
     def __init__(
         self,
@@ -329,37 +349,39 @@ class GroqProvider(OllamaProvider):
         self,
         payload: dict,
         request_id: str | None,
+        cancel_event=None,
     ):
         if not self.api_key:
             raise OllamaError("GROQ_API_KEY belum diatur pada backend.")
-        try:
-            response = urllib.request.urlopen(
-                self._request(
-                    "/chat/completions",
-                    payload,
-                ),
-                timeout=self.timeout_seconds,
-            )
-
-        except urllib.error.HTTPError as exc:
-            raise self._error(exc) from exc
-
-        except (
-            TimeoutError,
-            socket.timeout,
-        ) as exc:
-            raise OllamaError(
-                "Groq API melewati batas waktu."
-            ) from exc
-
-        except (
-            urllib.error.URLError,
-            OSError,
-        ) as exc:
-            raise OllamaError(
-                "Tidak dapat menghubungi Groq API."
-            ) from exc
-
+        attempt = 0
+        while True:
+            try:
+                response = urllib.request.urlopen(
+                    self._request(
+                        "/chat/completions",
+                        payload,
+                    ),
+                    timeout=self.timeout_seconds,
+                )
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429 and attempt < self.rate_limit_retries:
+                    delay = self._retry_after_seconds(exc, attempt)
+                    if delay <= self.max_rate_limit_wait_seconds:
+                        attempt += 1
+                        if cancel_event is not None:
+                            if cancel_event.wait(delay):
+                                raise OllamaCancelled(
+                                    "Proses dibatalkan oleh pengguna."
+                                ) from exc
+                        else:
+                            time.sleep(delay)
+                        continue
+                raise self._error(exc) from exc
+            except (TimeoutError, socket.timeout) as exc:
+                raise OllamaError("Groq API melewati batas waktu.") from exc
+            except (urllib.error.URLError, OSError) as exc:
+                raise OllamaError("Tidak dapat menghubungi Groq API.") from exc
         self._register_response(
             request_id,
             response,
@@ -406,6 +428,7 @@ class GroqProvider(OllamaProvider):
             response = self._open(
                 payload,
                 request_id,
+                cancel_event,
             )
 
             raw = response.read().decode(
@@ -509,6 +532,7 @@ class GroqProvider(OllamaProvider):
         response = self._open(
             payload,
             request_id,
+            cancel_event,
         )
 
         try:

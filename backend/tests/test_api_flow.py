@@ -380,3 +380,62 @@ class ClientTokenFormatTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EvidenceMarkerTests(unittest.TestCase):
+    def test_layout_markers_are_removed_from_evidence(self):
+        from backend.app.schemas import finding_to_frontend, finding_to_internal
+
+        raw = {
+            "pdf_page": 1,
+            "issue": "x",
+            "suggestion": "y",
+            "evidence": "[BLOK 1 | x=56.7-429.4 | y=429.7-672.4]   [BARIS 5] Triwulan II-2026",
+            "evidence_region": "[BLOK 2] kanan atas",
+        }
+        self.assertEqual(finding_to_internal(raw)["evidence"], "Triwulan II-2026")
+        self.assertEqual(finding_to_frontend(raw)["evidence"], "Triwulan II-2026")
+        self.assertEqual(finding_to_frontend(raw)["evidenceRegion"], "kanan atas")
+
+
+class GroqRateLimitTests(unittest.TestCase):
+    def test_429_waits_for_retry_after_then_succeeds(self):
+        import io
+        import threading
+        import urllib.error
+        from email.message import Message
+
+        from backend.app.groq_provider import GroqProvider
+
+        provider = GroqProvider("https://api.groq.com/openai/v1", "openai/gpt-oss-20b", api_key="k")
+        headers = Message()
+        headers["retry-after"] = "0.01"
+        calls = []
+
+        def fake_urlopen(request, timeout):
+            calls.append(request)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(
+                    request.full_url, 429, "Too Many Requests", headers, io.BytesIO(b"{}")
+                )
+            return io.BytesIO(
+                json.dumps(
+                    {"choices": [{"message": {"content": '{"summary": "", "findings": []}'}}]}
+                ).encode()
+            )
+
+        with patch("backend.app.groq_provider.urllib.request.urlopen", fake_urlopen):
+            result = provider.chat_json(
+                [{"role": "user", "content": "x"}], {}, cancel_event=threading.Event()
+            )
+        self.assertEqual(result, {"summary": "", "findings": []})
+        self.assertEqual(len(calls), 2)
+
+
+class VerifierSourceTests(unittest.TestCase):
+    def test_batch_text_for_pages_returns_only_requested_pages(self):
+        from backend.app.pdf_service import PdfBatch
+
+        batch = PdfBatch(1, 3, [], "A\n\nB\n\nC", page_texts={1: "A", 2: "B", 3: "C"})
+        self.assertEqual(batch.text_for_pages({3, 1}), "A\n\nC")
+        self.assertEqual(batch.text_for_pages({9}), "A\n\nB\n\nC")

@@ -1345,7 +1345,8 @@ KONTROL KUALITAS WAJIB:
 - Untuk klaim format, tulis bentuk salah dan bentuk benar secara eksplisit. Keduanya harus berbeda pada karakter yang dipermasalahkan.
 - Masukkan kesalahan minor yang nyata. Bila aturan gaya/kapitalisasi tidak didukung referensi yang cocok, jangan menebak hanya karena tampilannya berbeda.
 - Jangan menyatakan masalah visual bila gambar halaman tidak dilampirkan.
-- Teks memakai penanda [BLOK] dan [BARIS]. Jangan pernah menyambung kata/angka dari blok atau baris berbeda menjadi satu kalimat.
+- Teks dikelompokkan dengan penanda [BLOK n]; setiap baris PDF ditulis pada baris terpisah. Jangan pernah menyambung kata/angka dari blok atau baris berbeda menjadi satu kalimat.
+- Penanda [BLOK n] hanya alat bantu internal: JANGAN menuliskannya (atau kata "blok"/koordinat) di evidence, issue, maupun suggestion. Evidence cukup berupa kutipan teks dari halaman.
 - Jika urutan baca rendah atau halaman berupa grafik/infografik, utamakan gambar. Teks hasil ekstraksi hanya petunjuk lokasi.
 - Isi evidence_source dengan text, visual, atau text_and_visual. Untuk bukti visual, isi evidence_region dengan posisi/objek yang jelas.
 
@@ -1617,10 +1618,19 @@ Kolom evidence harus berupa kutipan atau deskripsi visual singkat yang benar-ben
                         {key: value for key, value in item.items() if not key.startswith("_")}
                         for item in preliminary_findings
                     ]
+                    # Only the pages that have candidates are resent, which
+                    # roughly halves verifier tokens on typical batches and
+                    # matters under Groq's tokens-per-minute limit.
+                    verifier_source = batch.text_for_pages(
+                        {
+                            int(item.get("pdf_page") or 0)
+                            for item in preliminary_findings
+                        }
+                    )
                     verifier_prompt = f"""Lakukan pemeriksaan kedua atas kandidat temuan.
 
 DOKUMEN SUMBER:
-{batch.text}
+{verifier_source}
 
 KANDIDAT DARI PEMERIKSAAN PERTAMA:
 {json.dumps(candidate_payload, ensure_ascii=False)}
@@ -1636,7 +1646,7 @@ ATURAN VERIFIKASI:
 - guide_ref hanya boleh menyebut nama dan lokasi cuplikan RAG di atas. Jika tidak ada dasar spesifik, isi "Belum ditemukan dasar referensi yang spesifik" dan needs_verification=true.
 - Jangan menambah kandidat baru pada tahap ini.
 - Untuk klaim visual, periksa gambar halaman yang sama. Jangan mengikuti urutan teks extractor bila bertentangan dengan posisi visual.
-- Penanda [BLOK] dan [BARIS] adalah batas keras: isi dari dua blok/baris berbeda bukan satu frasa.
+- Penanda [BLOK n] dan pergantian baris adalah batas keras: isi dari dua blok/baris berbeda bukan satu frasa. Jangan menuliskan penanda [BLOK n] di kolom mana pun.
 
 Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                     verified_raw = None
