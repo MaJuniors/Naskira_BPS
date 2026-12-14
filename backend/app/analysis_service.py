@@ -621,10 +621,11 @@ def _crosscheck_finding_with_references(
 
     normalized["_reference_supported"] = False
     if best is None or best[1] < 3 or best[0] < 0.15:
+        # Pencarian kata kunci yang tidak menemukan cuplikan bukan bukti
+        # bahwa temuannya salah; jangan menambah label "perlu verifikasi".
         normalized["guide_ref"] = (
             "Belum ditemukan dukungan eksplisit pada referensi aktif"
         )
-        normalized["needs_verification"] = True
         return normalized
 
     chunk = best[2]
@@ -2358,7 +2359,7 @@ class AnalysisService:
         ) > 0
         wants_continue = resume_pending and bool(_CONTINUE_RE.search(message_text or ""))
         if wants_continue or _requires_document_recheck(message_text):
-            if not self.database.get_latest_file(chat_id):
+            if not self.database.has_uploaded_file(chat_id):
                 assistant_message = self.database.add_message(
                     chat_id,
                     role="assistant",

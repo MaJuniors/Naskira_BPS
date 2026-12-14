@@ -411,13 +411,15 @@ class QualityFilterTests(unittest.TestCase):
         self.assertTrue(example["guide_ref"].startswith("Contoh pemantauan terkait:"))
         self.assertTrue(example["needs_verification"])
 
-    def test_reference_crosscheck_keeps_unsupported_finding_for_review(self):
+    def test_reference_crosscheck_keeps_unsupported_finding_without_extra_label(self):
+        # Keyword RAG missing a chunk is not evidence against the finding, so
+        # it no longer adds a "perlu verifikasi" label by itself.
         checked = _crosscheck_finding_with_references(finding(), [])
         self.assertEqual(
             checked["guide_ref"],
             "Belum ditemukan dukungan eksplisit pada referensi aktif",
         )
-        self.assertTrue(checked["needs_verification"])
+        self.assertEqual(checked["needs_verification"], finding()["needs_verification"])
 
     def test_reference_for_different_title_object_does_not_support_claim(self):
         self.assertFalse(

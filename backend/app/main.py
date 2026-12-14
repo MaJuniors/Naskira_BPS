@@ -344,18 +344,17 @@ async def send_message(
         except ValueError as exc:
             destination.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        persisted_content = (
-            destination.read_bytes() if settings.persist_uploads_in_database else None
-        )
-        file_record = database.add_uploaded_file(
+        # Menulis 24 MB ke Postgres sebelum stream dimulai membuat pengguna
+        # menunggu tanpa tanggapan. Catatan file dibuat dulu (cepat); isi PDF
+        # disimpan di thread terpisah sambil analisis berjalan.
+        file_record = await asyncio.to_thread(
+            database.add_uploaded_file,
             chat_id,
             original_name,
             destination,
             size,
             digest,
-            content=persisted_content,
         )
-        del persisted_content
         # A newly uploaded publication starts a fresh finding set. Subsequent
         # requests such as "screening lagi" merge into it and never silently
         # remove earlier findings.
@@ -374,11 +373,29 @@ async def send_message(
             chat_id, prompt, file_record, destination, deadline=deadline
         )
 
+        async def persist_content() -> None:
+            content = await asyncio.to_thread(destination.read_bytes)
+            await asyncio.to_thread(
+                database.set_uploaded_file_content, file_record["id"], content
+            )
+
         async def stream_with_cleanup():
+            persist_task = (
+                asyncio.create_task(persist_content())
+                if settings.persist_uploads_in_database
+                else None
+            )
             try:
                 async for payload in source_generator:
                     yield payload
             finally:
+                if persist_task is not None:
+                    try:
+                        await persist_task
+                    except Exception:
+                        # Analisis tetap selesai; hanya pemeriksaan ulang tanpa
+                        # unggah ulang yang tidak tersedia.
+                        pass
                 if settings.persist_uploads_in_database or settings.is_vercel:
                     destination.unlink(missing_ok=True)
                     try:

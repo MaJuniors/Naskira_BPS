@@ -376,6 +376,21 @@ class Database:
                 "UPDATE uploaded_files SET page_count=? WHERE id=?", (page_count, file_id)
             )
 
+    def set_uploaded_file_content(self, file_id: str, content: bytes) -> None:
+        """Persist PDF bytes after the stream has started (large files are slow)."""
+        with self.connect() as db:
+            db.execute(
+                "UPDATE uploaded_files SET content_blob=? WHERE id=?", (content, file_id)
+            )
+
+    def has_uploaded_file(self, chat_id: str) -> bool:
+        """Existence check that does not pull the stored PDF bytes."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT id FROM uploaded_files WHERE chat_id=? LIMIT 1", (chat_id,)
+            ).fetchone()
+        return row is not None
+
     def get_latest_file(self, chat_id: str) -> dict | None:
         with self.connect() as db:
             row = db.execute(

@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from "react";
 import {
-  BookOpen,
   Check,
   CheckCheck,
   Copy,
@@ -28,7 +27,6 @@ function findingToText(finding, index) {
     finding.evidence ? `   Bukti: ${finding.evidence}` : null,
     `   Temuan: ${finding.issue}`,
     `   Saran perbaikan: ${finding.suggestion}`,
-    finding.guideRef ? `   Rujukan: ${finding.guideRef}` : null,
     finding.needsVerification ? "   Status: Perlu verifikasi" : null,
   ]
     .filter(Boolean)
@@ -191,12 +189,6 @@ export default function FindingsMessage({
                     <p className="finding-card-issue">
                       <strong>Temuan:</strong> {finding.issue}
                     </p>
-                    {finding.guideRef && (
-                      <p className="finding-card-ref">
-                        <BookOpen size={13} aria-hidden="true" />
-                        <span>{finding.guideRef}</span>
-                      </p>
-                    )}
 
                     <div className="finding-card-actions">
                       <button

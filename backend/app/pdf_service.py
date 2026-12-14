@@ -147,7 +147,9 @@ def _span_join(spans: list[dict]) -> str:
 
 def _extract_text_blocks(page) -> list[PdfTextBlock]:
     try:
-        raw = page.get_text("dict", sort=True)
+        # Tanpa TEXT_PRESERVE_IMAGES: byte gambar tidak ikut disalin ke dict,
+        # yang mahal pada halaman infografis/peta di PDF besar.
+        raw = page.get_text("dict", sort=True, flags=fitz.TEXTFLAGS_TEXT)
     except Exception:
         return []
     blocks: list[PdfTextBlock] = []
@@ -191,7 +193,9 @@ def _classify_page(page, blocks: list[PdfTextBlock], text: str) -> tuple[str, bo
     except Exception:
         image_count = 0
     try:
-        drawing_count = len(page.get_drawings())
+        # get_cdrawings ~10x lebih cepat daripada get_drawings; pada PDF 24 MB
+        # berisi peta, get_drawings sendiri memakan >60 detik untuk 11 halaman.
+        drawing_count = len(page.get_cdrawings())
     except Exception:
         drawing_count = 0
 
