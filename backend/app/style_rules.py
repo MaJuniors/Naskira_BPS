@@ -82,6 +82,7 @@ class Span:
     size: float
     flags: int
     font: str
+    color: int = 0
 
     @property
     def italic(self) -> bool:
@@ -126,6 +127,8 @@ class StyleContext:
     italic_terms: set[str] = field(default_factory=set)
     has_general_notes: bool = False
     title_pitch_ratios: list[float] = field(default_factory=list)
+    # (page, label, bbox, fill rgb, text color) of Total/Jumlah rows.
+    total_rows: list[tuple] = field(default_factory=list)
     page_lines: dict[int, list["Line"]] = field(default_factory=dict, repr=False)
 
     @property
@@ -154,6 +157,7 @@ def _page_lines(page) -> list[Line]:
                     size=float(span.get("size") or 0),
                     flags=int(span.get("flags") or 0),
                     font=str(span.get("font") or ""),
+                    color=int(span.get("color") or 0),
                 )
                 for span in raw_line.get("spans", [])
             ]
@@ -226,6 +230,8 @@ def build_style_context(path: Path, max_pages: int = 400) -> StyleContext:
                             continue
                         counts = word_counts.setdefault(lowered, [0, 0])
                         counts[0 if span.italic else 1] += 1
+            if any(re.match(r"^Tabel\s+\d", line.text) for line in lines):
+                context.total_rows.extend(_total_rows(document[index], index + 1, lines))
             for line in lines:
                 if not _TITLE_START_RE.match(line.text) or line.text.startswith("Lanjutan"):
                     continue
@@ -909,6 +915,207 @@ def _rule_stray_dot(page_number: int, lines: list[Line]) -> list[dict]:
     return findings
 
 
+_TOTAL_LABEL_RE = re.compile(r"^(?:Total|Jumlah)\b|^Indonesia$")
+
+
+def _luminance(rgb: tuple[float, ...]) -> float:
+    r, g, b = (list(rgb) + [0, 0, 0])[:3]
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def _total_rows(page, page_number: int, lines: list[Line]) -> list[tuple]:
+    labels = [line for line in lines if _TOTAL_LABEL_RE.match(line.text)]
+    if not labels:
+        return []
+    try:
+        fills = [
+            (fitz.Rect(item["rect"]), tuple(round(v, 2) for v in item["fill"]))
+            for item in page.get_cdrawings()
+            if item.get("fill") and item.get("rect") and len(item["fill"]) >= 3
+        ]
+    except Exception:
+        return []
+    rows = []
+    width = page.rect.width
+    for line in labels:
+        centre = fitz.Point((line.bbox[0] + line.bbox[2]) / 2, line.cy)
+        under = [fill for rect, fill in fills if rect.contains(centre) and rect.width < width * 0.98]
+        if not under:
+            continue
+        rows.append((page_number, line.text, line.bbox, under[-1], line.spans[0].color))
+    return rows
+
+
+def _rule_total_row_style(page_number: int, context: StyleContext) -> list[dict]:
+    """Baris total yang warnanya berbeda dari baris total lain di dokumen."""
+    strong = [row for row in context.total_rows if _luminance(row[3]) < 0.85]
+    if len(strong) < 3:
+        return []
+    # Konvensi publikasi: latar gelap dengan huruf putih. Bila gaya itu ada
+    # (>= 2 baris), dialah acuan walau bukan mayoritas di bab ini.
+    white_rows = [row for row in strong if row[4] == 0xFFFFFF]
+    pool = white_rows if len(white_rows) >= 2 else strong
+    counts: dict[tuple, int] = {}
+    for row in pool:
+        counts[(row[3], row[4])] = counts.get((row[3], row[4]), 0) + 1
+    (ref_fill, ref_color), ref_count = max(counts.items(), key=lambda item: item[1])
+    if ref_count < 2:
+        return []
+    white = ref_color == 0xFFFFFF
+    findings = []
+    for row in strong:
+        page, label, bbox, fill, color = row
+        if page != page_number or (fill, color) == (ref_fill, ref_color):
+            continue
+        parts = []
+        if fill != ref_fill:
+            parts.append("warna latar")
+        if color != ref_color:
+            parts.append("warna huruf")
+        target = "putih" if white else "seperti baris total lain"
+        findings.append(
+            _finding(
+                page_number,
+                "Tata Letak Tabel",
+                f"Baris '{label[:60]}' memakai {' dan '.join(parts)} yang berbeda dari baris total lain.",
+                f"{' dan '.join(parts).capitalize()} baris total ini tidak sama dengan baris total lain di dokumen.",
+                f"Samakan dengan baris total lain (latar seragam, huruf {target}).",
+                REVIEWER_PATTERN,
+                rule="total_row_style",
+                bbox=bbox,
+            )
+        )
+    return findings
+
+
+_SUPERSCRIPT_CHARS = "¹²³⁴⁵⁶⁷⁸⁹⁰"
+
+
+def _rule_footnote_mark(page_number: int, lines: list[Line]) -> list[dict]:
+    """Catatan memakai karakter '¹' padahal tanda di tabel berformat superscript."""
+    formatted = any(
+        span.superscript and span.text.strip().isdigit()
+        for line in lines
+        for span in line.spans
+    )
+    if not formatted:
+        return []
+    findings = []
+    for line in lines:
+        if not re.match(r"^(?:Catatan|Keterangan)", line.text):
+            continue
+        match = re.search(f"[{_SUPERSCRIPT_CHARS}]", line.text)
+        if not match:
+            continue
+        findings.append(
+            _finding(
+                page_number,
+                "Catatan Tabel",
+                f"Tertulis '{line.text[:60].strip()}'.",
+                f"Tanda catatan '{match.group(0)}' memakai karakter khusus, berbeda dengan tanda superscript pada isi tabel.",
+                f"Ganti '{match.group(0)}' dengan angka berformat superscript seperti di tabel.",
+                REVIEWER_PATTERN,
+                rule="footnote_mark",
+                bbox=line.bbox,
+            )
+        )
+    return findings
+
+
+def _rule_note_font_small(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    for line in lines:
+        if not re.match(r"^(?:Catatan|Sumber)\s*:", line.text):
+            continue
+        if 0 < line.size < 5:
+            findings.append(
+                _finding(
+                    page_number,
+                    "Catatan Tabel",
+                    f"Tertulis '{line.text[:60].strip()}' dengan ukuran huruf {line.size:.0f} pt.",
+                    "Huruf catatan/sumber terlalu kecil sehingga sulit dibaca.",
+                    "Perbesar ukuran huruf catatan/sumber agar mudah dibaca (sekitar 6–7 pt seperti halaman lain).",
+                    f"{PEDOMAN} (PDF 111, catatan dan sumber harus terbaca)",
+                    rule="note_font_small",
+                    bbox=line.bbox,
+                )
+            )
+    return findings
+
+
+def _rule_decimal_consistency(page_number: int, lines: list[Line]) -> list[dict]:
+    """Angka dalam satu kolom tabel dengan jumlah desimal berbeda."""
+    if not any(re.match(r"^Tabel\s+\d", line.text) for line in lines):
+        return []
+    columns: dict[int, list[tuple[int, str, Line]]] = {}
+    for line in lines:
+        text = "".join(span.text for span in line.spans if not span.superscript).replace(" ", "")
+        if not re.fullmatch(r"[-−–]?\d{1,3}(?:\.\d{3})*,\d+", text):
+            continue
+        key = round(line.bbox[2] / 4)
+        columns.setdefault(key, []).append((len(text.split(",")[1]), text, line))
+    findings = []
+    for cells in columns.values():
+        if len(cells) < 5:
+            continue
+        counts: dict[int, int] = {}
+        for places, _text, _line in cells:
+            counts[places] = counts.get(places, 0) + 1
+        majority, count = max(counts.items(), key=lambda item: item[1])
+        if count < 0.8 * len(cells):
+            continue
+        for places, text, line in cells:
+            if places == majority:
+                continue
+            findings.append(
+                _finding(
+                    page_number,
+                    "Isi Tabel",
+                    f"Tertulis '{text}'.",
+                    f"Angka '{text}' memakai {places} desimal, sedangkan angka lain di kolom yang sama memakai {majority} desimal.",
+                    f"Samakan jumlah desimal menjadi {majority} angka di belakang koma.",
+                    REVIEWER_PATTERN,
+                    rule="decimal_consistency",
+                    bbox=line.bbox,
+                )
+            )
+    return findings
+
+
+def _rule_taiwan_flag(page_number: int, page, lines: list[Line]) -> list[dict]:
+    """Reviewer: bendera Taiwan tidak ditampilkan (cukup nama wilayahnya)."""
+    labels = [line for line in lines if re.match(r"^Taiwan\b", line.text)]
+    if not labels:
+        return []
+    try:
+        images = [fitz.Rect(item["bbox"]) for item in page.get_image_info()]
+    except Exception:
+        return []
+    findings = []
+    for line in labels:
+        x0, y0, _x1, y1 = line.bbox
+        near = [
+            rect for rect in images
+            if rect.x0 < x0 - 5 and rect.x1 <= x0 + 6 and x0 - rect.x1 < 25
+            and rect.y0 - 4 <= y0 <= rect.y1 + 4
+            and rect.width < 80 and rect.height < 50
+        ]
+        if near:
+            findings.append(
+                _finding(
+                    page_number,
+                    "Grafis/Infografis",
+                    f"Ada gambar bendera di samping tulisan '{line.text[:40]}'.",
+                    "Bendera Taiwan tidak ditampilkan pada publikasi; reviewer meminta bendera ini dihapus.",
+                    "Hapus bendera Taiwan dan biarkan nama wilayahnya saja.",
+                    REVIEWER_PATTERN,
+                    rule="taiwan_flag",
+                    bbox=line.bbox,
+                )
+            )
+    return findings
+
+
 def detect_style_findings(
     path: Path,
     page_numbers: list[int],
@@ -947,6 +1154,11 @@ def detect_style_findings(
                 _rule_acronym_case(page_number, lines),
                 _rule_currency_typo(page_number, lines),
                 _rule_stray_dot(page_number, lines),
+                _rule_total_row_style(page_number, context),
+                _rule_footnote_mark(page_number, lines),
+                _rule_note_font_small(page_number, lines),
+                _rule_decimal_consistency(page_number, lines),
+                _rule_taiwan_flag(page_number, page, lines),
             ):
                 findings.extend(rule_findings)
     finally:
@@ -959,7 +1171,7 @@ def _merge_repeated(findings: list[dict]) -> list[dict]:
     merged: list[dict] = []
     grouped: dict[tuple[int, str], list[dict]] = {}
     for finding in findings:
-        if finding["_rule"] in {"table_dash", "mark_spacing", "top_align_values", "month_range"}:
+        if finding["_rule"] in {"table_dash", "mark_spacing", "top_align_values", "month_range", "total_row_style", "decimal_consistency"}:
             grouped.setdefault((finding["pdf_page"], finding["_rule"]), []).append(finding)
         else:
             merged.append(finding)

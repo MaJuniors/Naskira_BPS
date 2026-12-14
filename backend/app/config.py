@@ -151,6 +151,12 @@ class Settings:
     )
     visual_scale: float = max(0.7, min(1.5, float(os.getenv("VISUAL_SCALE", "1.0"))))
 
+    # Pemeriksaan visual terpisah (bendera, gambar buram, teks terpotong) dengan
+    # model vision Groq. Satu permintaan per dokumen, maks. 3 halaman bergambar.
+    visual_check_enabled: bool = _as_bool(os.getenv("VISUAL_CHECK"), True)
+    groq_vision_model: str = (os.getenv("GROQ_VISION_MODEL") or "qwen/qwen3.8-27b").strip()
+    visual_check_max_pages: int = max(0, min(3, int(os.getenv("VISUAL_CHECK_MAX_PAGES", "3"))))
+
     rag_max_chunks: int = max(2, min(16, int(os.getenv("RAG_MAX_CHUNKS", "8"))))
     rag_chunk_chars: int = max(300, min(1600, int(os.getenv("RAG_CHUNK_CHARS", "900"))))
     crosscheck_enabled: bool = _as_bool(os.getenv("CROSSCHECK_ENABLED"), True)

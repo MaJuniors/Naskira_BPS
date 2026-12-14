@@ -145,3 +145,23 @@ class FunctionWordFilterTests(unittest.TestCase):
         }
         self.assertTrue(_finding_contradicts_evidence(wrong))
         self.assertFalse(_finding_contradicts_evidence(right))
+
+
+class TotalRowAndNoteTests(unittest.TestCase):
+    def test_total_row_with_different_colour_is_flagged(self):
+        from backend.app.style_rules import StyleContext, _rule_total_row_style
+
+        dark, mid = (0.96, 0.51, 0.2), (0.98, 0.64, 0.42)
+        context = StyleContext(
+            total_rows=[
+                (1, "Total", (0, 0, 1, 1), dark, 0xFFFFFF),
+                (1, "Total Impor", (0, 2, 1, 3), dark, 0xFFFFFF),
+                (2, "Total Nonmigas", (0, 0, 1, 1), mid, 0x231F20),
+                (2, "Total 10", (0, 2, 1, 3), mid, 0x231F20),
+                (2, "Total 13", (0, 4, 1, 5), mid, 0x231F20),
+            ]
+        )
+        self.assertEqual(_rule_total_row_style(1, context), [])
+        flagged = _rule_total_row_style(2, context)
+        self.assertEqual(len(flagged), 3)
+        self.assertIn("putih", flagged[0]["suggestion"])

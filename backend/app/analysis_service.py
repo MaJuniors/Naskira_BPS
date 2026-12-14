@@ -24,6 +24,13 @@ from .pdf_service import (
 )
 from .bps_rules import BPS_RULE_DIGEST, PEDOMAN_NAME
 from .style_rules import StyleContext, build_style_context, detect_style_findings
+from .visual_check import (
+    VISUAL_SCHEMA,
+    build_visual_message,
+    grounded_visual_findings,
+    render_pages as render_visual_pages,
+    select_visual_pages,
+)
 from .schemas import (
     AIBatchResult,
     AIFindingEdit,
@@ -1417,6 +1424,34 @@ class AnalysisService:
             if temporary:
                 path.unlink(missing_ok=True)
 
+    def _visual_check_available(self) -> bool:
+        return (
+            bool(getattr(self.settings, "visual_check_enabled", False))
+            and int(getattr(self.settings, "visual_check_max_pages", 0)) > 0
+            and type(self.provider).__name__ == "GroqProvider"
+        )
+
+    def _run_visual_check(
+        self, path: Path, page_numbers: list[int], page_texts: dict[int, str]
+    ) -> list[dict]:
+        """Satu permintaan vision untuk halaman bergrafis; gagal = tanpa temuan."""
+        try:
+            images = render_visual_pages(path, page_numbers)
+            if not images:
+                return []
+            used = page_numbers[: len(images)]
+            raw = self.provider.chat_json(
+                [build_visual_message(used, page_texts, images)],
+                VISUAL_SCHEMA,
+                num_predict=1200,
+                think=False,
+                model=getattr(self.settings, "groq_vision_model", None),
+            )
+            return grounded_visual_findings(raw, {n: page_texts.get(n, "") for n in used})
+        except Exception as exc:  # pemeriksaan visual opsional; jangan gagalkan analisis
+            print(f"[naskira] visual check dilewati: {type(exc).__name__}: {exc}"[:400])
+            return []
+
     async def _chat_json_events(
         self,
         messages: list[dict],
@@ -1658,6 +1693,22 @@ class AnalysisService:
             total_rejected = 0
             vision_disabled_after_error = False
             failed_batches: list[str] = []
+            visual_task: asyncio.Task | None = None
+            visual_pages: list[int] = []
+            if self._visual_check_available():
+                visual_pages = await asyncio.to_thread(
+                    select_visual_pages,
+                    path,
+                    [page.number for page in document.pages],
+                    int(getattr(self.settings, "visual_check_max_pages", 3)),
+                )
+                if visual_pages:
+                    page_texts = {
+                        page.number: page.text for page in document.pages if page.number in visual_pages
+                    }
+                    visual_task = asyncio.create_task(
+                        asyncio.to_thread(self._run_visual_check, path, visual_pages, page_texts)
+                    )
             failed_page_numbers: set[int] = set()
             completed_batches = 0
             stopped_by_time_limit = False
@@ -1995,6 +2046,19 @@ class AnalysisService:
                             )
                         except Exception:
                             pass
+                    batch_page_numbers = {page.number for page in batch.pages}
+                    if visual_task is not None and batch_page_numbers & set(visual_pages):
+                        try:
+                            remaining = self._remaining_seconds(request_id)
+                            timeout = 75.0 if remaining is None else max(1.0, min(75.0, remaining - 60))
+                            visual_findings = await asyncio.wait_for(
+                                asyncio.shield(visual_task), timeout=timeout
+                            )
+                        except Exception:
+                            visual_findings = []
+                        proposed_findings.extend(
+                            item for item in visual_findings if item["pdf_page"] in batch_page_numbers
+                        )
                     preliminary_findings, rejected_count = _filter_batch_findings(
                         proposed_findings,
                         batch,
