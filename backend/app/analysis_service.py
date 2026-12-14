@@ -22,6 +22,8 @@ from .pdf_service import (
     extract_pdf,
     render_pages_base64,
 )
+from .bps_rules import BPS_RULE_DIGEST, PEDOMAN_NAME
+from .style_rules import StyleContext, build_style_context, detect_style_findings
 from .schemas import (
     AIBatchResult,
     AIFindingEdit,
@@ -317,12 +319,32 @@ def _range_claim_is_wrong_or_noop(finding: dict) -> bool:
     return False
 
 
+_CAPITALIZE_SUGGESTION_RE = re.compile(
+    r"['\"“‘]([a-z]+)['\"”’]\s+menjadi\s+['\"“‘]([A-Z][a-z]*)['\"”’]"
+)
+
+
+def _capitalizes_function_word(finding: dict) -> bool:
+    """Pedoman PDF 105 e: kata tugas pada judul tetap huruf kecil.
+
+    Model sering menyalahkan 'menurut', 'dan', atau 'di' pada judul yang
+    sebenarnya sudah benar; saran seperti itu bertentangan dengan Pedoman.
+    """
+    from .style_rules import _TITLE_LOWER_WORDS
+
+    for lower, upper in _CAPITALIZE_SUGGESTION_RE.findall(finding.get("suggestion") or ""):
+        if lower in _TITLE_LOWER_WORDS and upper.casefold() == lower:
+            return True
+    return False
+
+
 def _finding_contradicts_evidence(finding: dict) -> bool:
     return (
         _formatting_change_is_noop(finding)
         or _capitalization_claim_contradicts_evidence(finding)
         or not _spacing_claim_is_grounded(finding)
         or _range_claim_is_wrong_or_noop(finding)
+        or _capitalizes_function_word(finding)
     )
 
 
@@ -532,6 +554,24 @@ def _guide_reference_is_grounded(guide_ref: str, reference_names: set[str]) -> b
     return False
 
 
+_DIGEST_PAGES = {
+    int(value)
+    for value in re.findall(r"PDF (\d+)", BPS_RULE_DIGEST)
+} | {
+    int(value)
+    for start, end in re.findall(r"PDF (\d+)–(\d+)", BPS_RULE_DIGEST)
+    for value in range(int(start), int(end) + 1)
+}
+
+
+def _digest_pages_cited(guide_ref: str) -> set[int]:
+    lowered = (guide_ref or "").casefold()
+    if "pedoman" not in lowered:
+        return set()
+    cited = {int(value) for value in re.findall(r"pdf\s*(\d+)", lowered)}
+    return cited & _DIGEST_PAGES
+
+
 def _crosscheck_finding_with_references(
     finding: dict, reference_chunks: list[dict]
 ) -> dict:
@@ -539,6 +579,12 @@ def _crosscheck_finding_with_references(
     verified_rule = bool(finding.get("_verified_rule"))
     normalized = finding_to_internal(finding)
     normalized["_verified_rule"] = verified_rule
+    digest_pages = _digest_pages_cited(normalized["guide_ref"])
+    if digest_pages:
+        # Model mengutip butir ringkasan Pedoman yang memang dikirim
+        # kepadanya; RAG kata kunci tidak boleh menimpa rujukan yang tepat.
+        normalized["_reference_supported"] = True
+        return normalized
     query_tokens = set(
         _significant_tokens(
             " ".join(
@@ -743,6 +789,17 @@ def _filter_batch_findings(
         normalized = finding_to_internal(finding)
         normalized["_verified_rule"] = verified_rule
         pdf_page = normalized["pdf_page"]
+        if verified_rule and pdf_page in page_numbers:
+            # Temuan aturan deterministik dibaca langsung dari glyph, font,
+            # dan koordinat PDF. Filter yang dirancang untuk menahan halusinasi
+            # model (butuh gambar, kutipan persis, dsb.) justru membuang
+            # temuan nyata di halaman tabel, jadi cukup cek rentang halaman.
+            normalized["book_page"] = page_by_number[pdf_page].book_page_candidate or BOOK_PAGE_NOT_DETECTED
+            for key in ("_rule", "_bbox", "_bboxes"):
+                if finding.get(key) is not None:
+                    normalized[key] = finding[key]
+            accepted.append(normalized)
+            continue
         if (
             pdf_page not in page_numbers
             or _is_noop_finding(normalized)
@@ -1450,6 +1507,12 @@ class AnalysisService:
                 )
             document = extraction.result()
             self._raise_if_cancelled(cancel_event)
+            style_context: StyleContext | None = None
+            if getattr(self.settings, "style_rules_enabled", True):
+                try:
+                    style_context = await asyncio.to_thread(build_style_context, path)
+                except Exception:
+                    style_context = None
             total_document_pages = document.page_count
             self.database.update_uploaded_file_page_count(
                 file_record["id"], total_document_pages
@@ -1557,6 +1620,9 @@ class AnalysisService:
 
     DOKUMEN YANG DIPERIKSA:
     {batch.text}
+
+    {BPS_RULE_DIGEST}
+    Catatan: simbol tabel (-, r, *, ~0), catatan simbol baku, top align, jarak judul tabel, kapitalisasi judul, dan cetak miring istilah asing juga diperiksa otomatis dari struktur PDF. Fokuskan tenaga pada typo/ejaan, tanda baca, konsistensi angka narasi-tabel, kelengkapan catatan/sumber, dan masalah visual pada gambar yang dilampirkan.
 
     KONTROL KUALITAS WAJIB:
     - pdf_page hanya boleh berada pada rentang {batch.start_page}-{batch.end_page}.
@@ -1816,16 +1882,39 @@ class AnalysisService:
                     # langsung dari karakter PDF tidak memerlukan panggilan model
                     # tambahan. Hasilnya tetap melewati filter bukti yang sama.
                     proposed_findings.extend(_high_confidence_text_rules(batch))
+                    if style_context is not None:
+                        try:
+                            proposed_findings.extend(
+                                await asyncio.to_thread(
+                                    detect_style_findings,
+                                    path,
+                                    [page.number for page in batch.pages],
+                                    style_context,
+                                )
+                            )
+                        except Exception:
+                            pass
                     preliminary_findings, rejected_count = _filter_batch_findings(
                         proposed_findings,
                         batch,
                         used_images=used_image_pages,
                         has_references=False,
                     )
+                    # Temuan aturan sudah terbukti dari struktur PDF: tidak dikirim
+                    # ke verifier (yang bisa membuangnya) dan tidak ditimpa RAG.
+                    rule_findings = [
+                        item for item in preliminary_findings if item.get("_verified_rule")
+                    ]
+                    preliminary_findings = [
+                        item for item in preliminary_findings if not item.get("_verified_rule")
+                    ]
 
                     references, reference_names = self._candidate_reference_context(
                         preliminary_findings, batch.text
                     )
+                    # Ringkasan Pedoman selalu dikirim ke verifier, jadi rujukan ke
+                    # Pedoman dengan nomor halaman ringkasan itu sah.
+                    reference_names = {*reference_names, PEDOMAN_NAME}
                     batch_findings = preliminary_findings
                     if (
                         preliminary_findings
@@ -1865,6 +1954,8 @@ class AnalysisService:
     KANDIDAT DARI PEMERIKSAAN PERTAMA:
     {json.dumps(candidate_payload, ensure_ascii=False)}
 
+    {BPS_RULE_DIGEST}
+
     {references}
 
     ATURAN VERIFIKASI:
@@ -1873,7 +1964,7 @@ class AnalysisService:
     - Pertahankan kesalahan minor yang nyata. Kekurangan referensi bukan alasan menghapus typo/ejaan/spasi/tanda baca yang terbukti; tandai needs_verification bila dasar normatif belum pasti.
     - Buang kandidat bila teks sudah benar, salah dan saran sama, nilai yang dibandingkan identik, bukti tidak ada, atau klaim visual tidak didukung gambar.
     - Untuk kandidat yang dipertahankan, perbaiki issue/suggestion agar spesifik dan benar-benar berbeda.
-    - guide_ref hanya boleh menyebut nama dan lokasi cuplikan RAG di atas. Jika tidak ada dasar spesifik, isi "Belum ditemukan dasar referensi yang spesifik" dan needs_verification=true.
+    - guide_ref boleh menyebut butir DAFTAR PERIKSA BPS dengan format "Pedoman_Pembuatan_Publikasi_BPS_2023.txt (PDF n)" atau nama dan lokasi cuplikan RAG di atas. Jika tidak ada dasar spesifik, isi "Belum ditemukan dasar referensi yang spesifik" dan needs_verification=true.
     - Jangan menambah kandidat baru pada tahap ini.
     - Untuk klaim visual, periksa gambar halaman yang sama. Jangan mengikuti urutan teks extractor bila bertentangan dengan posisi visual.
     - Penanda [BLOK n] dan pergantian baris adalah batas keras: isi dari dua blok/baris berbeda bukan satu frasa. Jangan menuliskan penanda [BLOK n] di kolom mana pun.
@@ -1987,6 +2078,11 @@ class AnalysisService:
                                 item["needs_verification"] = True
 
                     crosschecked_findings: list[dict] = []
+                    for finding in rule_findings:
+                        checked = dict(finding)
+                        for key in ("_verified_rule", "_rule", "_bbox", "_bboxes"):
+                            checked.pop(key, None)
+                        crosschecked_findings.append(checked)
                     for finding in batch_findings:
                         finding_query = " ".join(
                             (

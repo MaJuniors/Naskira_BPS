@@ -154,6 +154,8 @@ class Settings:
     rag_max_chunks: int = max(2, min(16, int(os.getenv("RAG_MAX_CHUNKS", "8"))))
     rag_chunk_chars: int = max(300, min(1600, int(os.getenv("RAG_CHUNK_CHARS", "900"))))
     crosscheck_enabled: bool = _as_bool(os.getenv("CROSSCHECK_ENABLED"), True)
+    # Aturan tata letak/tipografi dari struktur PDF (Pedoman + pola reviewer).
+    style_rules_enabled: bool = _as_bool(os.getenv("STYLE_RULES_ENABLED"), True)
     auto_index_knowledge: bool = _as_bool(os.getenv("AUTO_INDEX_KNOWLEDGE"), True)
     persist_uploads_in_database: bool = _as_bool(
         os.getenv("PERSIST_UPLOADS_IN_DATABASE"), True

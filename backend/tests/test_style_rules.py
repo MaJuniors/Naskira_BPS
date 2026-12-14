@@ -1,0 +1,111 @@
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import fitz
+
+from backend.app.analysis_service import _filter_batch_findings
+from backend.app.style_rules import build_style_context, detect_style_findings
+
+
+def _make_pdf(path: Path) -> None:
+    document = fitz.open()
+    page = document.new_page(width=480, height=680)
+    bold = "hebo"  # Helvetica-Bold
+    page.insert_text((40, 60), "Tabel 8.1", fontname=bold, fontsize=10)
+    page.insert_text((100, 60), "Perkembangan Jumlah Penumpang Kadar Air 14 persen", fontname=bold, fontsize=10)
+    page.insert_text((100, 72), "(ribu orang), 2025–2026", fontname=bold, fontsize=10)
+    # Table rows: label, values, a bare hyphen cell and a spaced revision mark.
+    page.insert_text((40, 120), "2026", fontsize=8)
+    page.insert_text((120, 120), "9.009,7", fontsize=8)
+    page.insert_text((200, 120), "-", fontsize=8)
+    page.insert_text((260, 120), "3.293,5", fontsize=8)
+    page.insert_text((40, 135), "Januari", fontsize=8)
+    page.insert_text((120, 135), "4.924,8", fontsize=8)
+    page.insert_text((152, 132), "r", fontsize=4.5)
+    page.insert_text((200, 135), "-9,86", fontsize=8)
+    page.insert_text((260, 135), "1.782,6", fontsize=8)
+    page.insert_text((40, 160), "Catatan: *Angka sementara", fontsize=7)
+    page.insert_text((40, 200), "Inflasi ini cenderung persistent, dan bersifat umum.", fontsize=10)
+    page.insert_text((40, 230), "Inflasi turun ~0% pada bulan ini.", fontsize=10)
+    document.save(path)
+    document.close()
+
+
+class StyleRuleTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "contoh.pdf"
+        _make_pdf(self.path)
+        context = build_style_context(self.path)
+        self.findings = detect_style_findings(self.path, [1], context)
+        self.rules = {item["_rule"] for item in self.findings}
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_table_hyphen_cell_must_be_en_dash(self):
+        self.assertIn("table_dash", self.rules)
+
+    def test_revision_mark_separated_from_number(self):
+        mark = [item for item in self.findings if item["_rule"] == "mark_spacing"]
+        self.assertTrue(mark)
+        self.assertIn("4.924,8r", mark[0]["suggestion"])
+
+    def test_note_for_standard_symbol_is_flagged_for_removal(self):
+        notes = [item for item in self.findings if item["_rule"] == "standard_symbol_note"]
+        self.assertTrue(notes)
+        # Tanpa halaman Penjelasan Umum di dokumen, temuan tetap perlu dicek.
+        self.assertTrue(notes[0]["needs_verification"])
+
+    def test_title_word_must_be_capitalized_but_units_in_parentheses_are_not(self):
+        words = [item["evidence"] for item in self.findings if item["_rule"] == "title_case"]
+        self.assertTrue(any("'persen'" in evidence for evidence in words))
+        self.assertFalse(any("'ribu'" in evidence or "'orang'" in evidence for evidence in words))
+
+    def test_foreign_term_not_italic(self):
+        italic = [item for item in self.findings if item["_rule"] == "foreign_italic"]
+        self.assertTrue(any("persistent" in item["evidence"] for item in italic))
+
+    def test_tilde_zero_outside_table(self):
+        self.assertIn("tilde_percent", self.rules)
+
+    def test_rule_findings_survive_model_oriented_filters(self):
+        page = SimpleNamespace(
+            number=1,
+            text="",
+            exact_segments=[],
+            needs_vision=True,
+            book_page_candidate="12",
+            blocks=[],
+        )
+        batch = SimpleNamespace(pages=[page], text="", start_page=1, end_page=1)
+        accepted, rejected = _filter_batch_findings(
+            self.findings, batch, used_images=set(), has_references=False
+        )
+        self.assertEqual(rejected, 0)
+        self.assertEqual(len(accepted), len(self.findings))
+        self.assertTrue(all("Pedoman" in item["guide_ref"] or "reviewer" in item["guide_ref"] for item in accepted))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class FunctionWordFilterTests(unittest.TestCase):
+    def test_model_finding_capitalizing_function_word_is_rejected(self):
+        from backend.app.analysis_service import _finding_contradicts_evidence
+
+        wrong = {
+            "evidence": "Tertulis 'Penduduk menurut Kelompok Umur'.",
+            "issue": "Kata menurut pada judul tabel menggunakan huruf kecil.",
+            "suggestion": "Ubah 'menurut' menjadi 'Menurut'.",
+        }
+        right = {
+            "evidence": "Tertulis 'Kadar Air 14 persen'.",
+            "issue": "Kata persen pada judul belum kapital.",
+            "suggestion": "Ubah 'persen' menjadi 'Persen'.",
+        }
+        self.assertTrue(_finding_contradicts_evidence(wrong))
+        self.assertFalse(_finding_contradicts_evidence(right))

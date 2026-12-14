@@ -1,0 +1,816 @@
+"""Deterministic layout and typography checks for BPS publications.
+
+These checks read the PDF glyphs, fonts, and coordinates directly (PyMuPDF),
+so they can see what the language model cannot: a bare hyphen in a table
+cell, a revision mark separated from its number, a foreign term set in an
+upright font, or numbers that are not top-aligned with a multi-line stub.
+
+Every rule here comes from either the Pedoman Pembuatan Publikasi BPS 2023
+(cited by PDF page of the Pedoman) or from a correction pattern that human
+reviewers repeatedly marked on real publications. Each finding quotes text
+that exists on the page so it survives the normal grounding checks.
+"""
+
+from __future__ import annotations
+
+import re
+import statistics
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import fitz
+
+
+PEDOMAN = "Pedoman_Pembuatan_Publikasi_BPS_2023.txt"
+REVIEWER_PATTERN = "Pola koreksi reviewer BPS (tata letak)"
+
+_ITALIC_FLAG = 2
+_SUPERSCRIPT_FLAG = 1
+
+_DASH_ONLY_RE = re.compile(r"^[-‐‑]$")
+_NUMBER_RE = re.compile(r"^[-−–]?\d{1,3}(?:\.\d{3})*(?:,\d+)?$|^[-−]?\d+(?:,\d+)?$")
+_CELL_VALUE_RE = re.compile(
+    r"^(?:[-−]?\d[\d.,]*[*r]?|[-‐‑–]|~0|\.\.\.|…|NA)$"
+)
+_MARK_RE = re.compile(r"^(?:r|e|x|\*{1,3})$")
+_TITLE_START_RE = re.compile(r"^(?:Lanjutan\s+)?(?:Tabel|Gambar|Grafik)\s+\d+(?:\.\d+)*\b")
+_STANDARD_SYMBOL_NOTE_RE = re.compile(
+    r"(?:^|\s|:)(~0|\.\.\.|…|\*{1,3}|NA)\s*:?\s*"
+    r"(data\s+sangat\s+kecil|mendekati\s+nol|data\s+dapat\s+diabaikan|"
+    r"data\s+tidak\s+tersedia|data\s+tidak\s+dapat\s+ditampilkan|"
+    r"angka\s+(?:sangat\s+)*sementara|angka\s+diperbaiki|angka\s+estimasi)",
+    flags=re.IGNORECASE,
+)
+_TILDE_PERCENT_RE = re.compile(r"~\s?0\s?%")
+
+# Kata tugas yang tetap huruf kecil pada judul (Pedoman PDF 105 butir e).
+_TITLE_LOWER_WORDS = {
+    "di", "ke", "dari", "dan", "atau", "yang", "untuk", "pada", "dengan",
+    "oleh", "dalam", "terhadap", "antara", "menurut", "sebagai", "serta",
+    "tentang", "bagi", "kepada", "hingga", "sampai", "sejak", "tanpa",
+    "akan", "adalah", "ialah", "karena", "bahwa", "namun", "tetapi",
+    "sedangkan", "yaitu", "per", "si", "sang", "pun", "lah", "kah",
+    "of", "and", "the", "by", "in", "to", "for", "on", "at",
+}
+
+# Istilah asing yang sering muncul tanpa padanan di publikasi BPS.
+_FOREIGN_TERMS = {
+    "persistent", "headline", "core", "volatile", "administered",
+    "year-on-year", "month-to-month", "year-to-date", "y-on-y", "m-to-m",
+    "y-to-d", "q-to-q", "c-to-c", "standing", "crop", "online", "offline",
+    "e-commerce", "outlier", "smartphone", "website", "update", "dashboard",
+    "upload", "download", "feedback", "framework", "stakeholder", "supply",
+    "demand", "shutdown", "subround", "sampling", "frame", "goods", "prices",
+    "inflation", "trend", "real-time", "big", "nowcasting", "spillover",
+    "pass-through", "share", "ratio", "gap", "output", "input", "income",
+}
+# Kata yang juga lazim/baku dalam bahasa Indonesia tidak ditandai hanya
+# karena tercetak miring di tempat lain.
+_INDONESIAN_HOMOGRAPHS = {
+    "data", "total", "standar", "indeks", "inflasi", "persen", "rasio",
+    "tren", "status", "area", "model", "media", "sektor", "kota", "provinsi",
+    "metode", "nasional", "internasional", "global", "volume", "nilai",
+    "harga", "umum", "barang", "jasa", "makanan", "minuman", "input",
+    "output", "share", "gap", "ratio",
+}
+
+
+@dataclass
+class Span:
+    text: str
+    bbox: tuple[float, float, float, float]
+    size: float
+    flags: int
+    font: str
+
+    @property
+    def italic(self) -> bool:
+        lowered = self.font.casefold()
+        return bool(self.flags & _ITALIC_FLAG) or "italic" in lowered or "oblique" in lowered
+
+    @property
+    def superscript(self) -> bool:
+        return bool(self.flags & _SUPERSCRIPT_FLAG)
+
+
+@dataclass
+class Line:
+    spans: list[Span]
+    bbox: tuple[float, float, float, float]
+    block: int
+
+    @property
+    def text(self) -> str:
+        return "".join(span.text for span in self.spans).strip()
+
+    @property
+    def size(self) -> float:
+        sizes = [span.size for span in self.spans if span.text.strip()]
+        return max(sizes) if sizes else 0.0
+
+    @property
+    def bold(self) -> bool:
+        return any("bold" in span.font.casefold() for span in self.spans if span.text.strip())
+
+    @property
+    def cy(self) -> float:
+        return (self.bbox[1] + self.bbox[3]) / 2
+
+    @property
+    def height(self) -> float:
+        return max(1.0, self.bbox[3] - self.bbox[1])
+
+
+@dataclass
+class StyleContext:
+    italic_terms: set[str] = field(default_factory=set)
+    has_general_notes: bool = False
+    title_pitch_ratios: list[float] = field(default_factory=list)
+    page_lines: dict[int, list["Line"]] = field(default_factory=dict, repr=False)
+
+    @property
+    def typical_title_pitch(self) -> float | None:
+        if len(self.title_pitch_ratios) < 3:
+            return None
+        return statistics.median(self.title_pitch_ratios)
+
+
+def _page_lines(page) -> list[Line]:
+    try:
+        # TEXTFLAGS_TEXT leaves image bytes out of the dict, which is the
+        # dominant cost on infographic/map pages.
+        raw = page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)
+    except Exception:
+        return []
+    lines: list[Line] = []
+    for block_index, block in enumerate(raw.get("blocks", [])):
+        if block.get("type", 0) != 0:
+            continue
+        for raw_line in block.get("lines", []):
+            spans = [
+                Span(
+                    text=str(span.get("text") or ""),
+                    bbox=tuple(float(value) for value in span.get("bbox", (0, 0, 0, 0))),
+                    size=float(span.get("size") or 0),
+                    flags=int(span.get("flags") or 0),
+                    font=str(span.get("font") or ""),
+                )
+                for span in raw_line.get("spans", [])
+            ]
+            spans = [span for span in spans if span.text]
+            if not spans or not "".join(span.text for span in spans).strip():
+                continue
+            lines.append(
+                Line(
+                    spans=spans,
+                    bbox=tuple(float(value) for value in raw_line.get("bbox", (0, 0, 0, 0))),
+                    block=block_index,
+                )
+            )
+    return lines
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[A-Za-zÀ-ÿ]+(?:-[A-Za-zÀ-ÿ]+)*", text)
+
+
+def _title_lines(lines: list[Line], start: Line) -> list[Line]:
+    """The caption line plus the wrapped lines that belong to it."""
+    group = [start]
+    current = start
+    candidates = sorted(
+        (line for line in lines if line is not start and line.bbox[1] > start.bbox[1] - 1),
+        key=lambda line: line.bbox[1],
+    )
+    for line in candidates:
+        if line in group:
+            continue
+        pitch = line.bbox[1] - current.bbox[1]
+        if pitch <= 0.3:
+            # Same baseline (e.g. number and title set as separate lines).
+            if abs(line.size - start.size) < 0.6 and line.bold == start.bold:
+                group.append(line)
+            continue
+        if (
+            pitch <= current.height * 1.9
+            and abs(line.size - start.size) < 0.6
+            and line.bold == start.bold
+            and line.bbox[0] >= start.bbox[0] - 2
+            and line.bbox[0] <= max(item.bbox[2] for item in group)
+        ):
+            group.append(line)
+            current = line
+        elif pitch > current.height * 1.9:
+            break
+    return group
+
+
+def build_style_context(path: Path, max_pages: int = 400) -> StyleContext:
+    context = StyleContext()
+    word_counts: dict[str, list[int]] = {}
+    try:
+        document = fitz.open(path)
+    except Exception:
+        return context
+    try:
+        for index in range(min(len(document), max_pages)):
+            lines = _page_lines(document[index])
+            context.page_lines[index + 1] = lines
+            for line in lines:
+                if re.search(r"\bpenjelasan\s+umum\b", line.text, re.IGNORECASE):
+                    context.has_general_notes = True
+                for span in line.spans:
+                    for word in _words(span.text):
+                        lowered = word.casefold()
+                        if len(lowered) < 4 or lowered in _INDONESIAN_HOMOGRAPHS:
+                            continue
+                        counts = word_counts.setdefault(lowered, [0, 0])
+                        counts[0 if span.italic else 1] += 1
+            for line in lines:
+                if not _TITLE_START_RE.match(line.text) or line.text.startswith("Lanjutan"):
+                    continue
+                group = sorted(_title_lines(lines, line), key=lambda item: item.bbox[1])
+                tops = sorted({round(item.bbox[1], 1) for item in group})
+                if len(tops) >= 2:
+                    context.title_pitch_ratios.append((tops[1] - tops[0]) / max(1.0, line.size))
+    finally:
+        document.close()
+    # Hanya istilah yang secara dominan dicetak miring di dokumen ini yang
+    # dianggap istilah asing; kata Indonesia yang kebetulan miring pada
+    # infografis/judul tidak ikut terbawa.
+    context.italic_terms = {
+        word
+        for word, (italic, upright) in word_counts.items()
+        if italic >= 2 and italic >= 3 * upright
+    }
+    return context
+
+
+def _finding(
+    page_number: int,
+    section: str,
+    evidence: str,
+    issue: str,
+    suggestion: str,
+    guide_ref: str,
+    *,
+    severity: str = "minor",
+    needs_verification: bool = False,
+    rule: str,
+    bbox: tuple[float, float, float, float] | None = None,
+) -> dict:
+    return {
+        "pdf_page": page_number,
+        "section": section,
+        "severity": severity,
+        "evidence": evidence,
+        "issue": issue,
+        "suggestion": suggestion,
+        "guide_ref": guide_ref,
+        "needs_verification": needs_verification,
+        "evidence_source": "text",
+        "evidence_region": "",
+        "confidence": "high" if not needs_verification else "medium",
+        "_verified_rule": True,
+        "_rule": rule,
+        "_bbox": bbox,
+    }
+
+
+def _row_neighbours(lines: list[Line], line: Line, tolerance: float = 2.0) -> list[Line]:
+    return [
+        other
+        for other in lines
+        if other is not line and abs(other.cy - line.cy) <= tolerance
+    ]
+
+
+def _is_numeric_cell(text: str) -> bool:
+    compact = text.replace(" ", "")
+    return bool(_CELL_VALUE_RE.match(compact))
+
+
+def _rule_table_dash(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    for line in lines:
+        if not _DASH_ONLY_RE.match(line.text):
+            continue
+        row = _row_neighbours(lines, line)
+        numeric = [other for other in row if _is_numeric_cell(other.text)]
+        if len(numeric) < 2:
+            continue
+        label = min(row, key=lambda other: other.bbox[0]).text if row else ""
+        findings.append(
+            _finding(
+                page_number,
+                "Isi Tabel",
+                f"Sel tabel pada baris '{label}' berisi tanda hubung '-'.",
+                "Sel bernilai nol/tidak ada memakai tanda hubung (-), padahal simbol baku BPS adalah tanda pisah en dash (–).",
+                "Ganti '-' pada sel tersebut menjadi '–' (en dash).",
+                f"{PEDOMAN} (PDF 109, Isi Tabel butir g: Tidak ada atau nol: –)",
+                rule="table_dash",
+                bbox=line.bbox,
+            )
+        )
+    return findings
+
+
+def _rule_mark_spacing(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    for line in lines:
+        spans = line.spans
+        for index, span in enumerate(spans):
+            mark = span.text.strip()
+            if not _MARK_RE.match(mark) or index == 0:
+                continue
+            base_index = index - 1
+            spacer = False
+            while base_index >= 0 and not spans[base_index].text.strip():
+                spacer = True
+                base_index -= 1
+            if base_index < 0:
+                continue
+            base = spans[base_index]
+            if not re.search(r"\d$", base.text.strip()):
+                continue
+            small = span.size < base.size * 0.8 or span.superscript
+            if not small:
+                continue
+            gap = span.bbox[0] - base.bbox[2]
+            if not spacer and gap <= max(0.8, base.size * 0.12):
+                continue
+            number = base.text.strip().split()[-1]
+            findings.append(
+                _finding(
+                    page_number,
+                    "Isi Tabel",
+                    f"Tertulis '{number} {mark}'.",
+                    f"Tanda '{mark}' (superscript) terpisah spasi dari angkanya.",
+                    f"Tempelkan tanda '{mark}' pada angka tanpa spasi: '{number}{mark}'.",
+                    f"{PEDOMAN} (PDF 110, simbol angka diperbaiki/sementara)",
+                    rule="mark_spacing",
+                    bbox=line.bbox,
+                )
+            )
+    # The mark may also be extracted as its own tiny line next to the number.
+    for line in lines:
+        mark = line.text.strip()
+        if not _MARK_RE.match(mark) or len(line.spans) != 1:
+            continue
+        for base in lines:
+            if base is line or not re.search(r"\d$", base.text):
+                continue
+            overlap = min(base.bbox[3], line.bbox[3]) - max(base.bbox[1], line.bbox[1])
+            gap = line.bbox[0] - base.bbox[2]
+            if overlap <= 0 or not 0 <= gap <= 8 or line.size >= base.size * 0.8:
+                continue
+            if gap <= max(0.8, base.size * 0.12):
+                break
+            number = base.text.split()[-1]
+            findings.append(
+                _finding(
+                    page_number,
+                    "Isi Tabel",
+                    f"Tertulis '{number} {mark}'.",
+                    f"Tanda '{mark}' (superscript) terpisah spasi dari angkanya.",
+                    f"Tempelkan tanda '{mark}' pada angka tanpa spasi: '{number}{mark}'.",
+                    f"{PEDOMAN} (PDF 110, simbol angka diperbaiki/sementara)",
+                    rule="mark_spacing",
+                    bbox=base.bbox,
+                )
+            )
+            break
+    return findings
+
+
+def _rule_standard_symbol_notes(
+    page_number: int, lines: list[Line], context: StyleContext
+) -> list[dict]:
+    findings = []
+    for line in lines:
+        text = re.sub(r"\s+", " ", line.text)
+        match = _STANDARD_SYMBOL_NOTE_RE.search(text)
+        if not match or len(text) > 90:
+            continue
+        verified = context.has_general_notes
+        findings.append(
+            _finding(
+                page_number,
+                "Catatan",
+                f"Tertulis '{text}'.",
+                (
+                    f"Catatan menjelaskan simbol baku BPS '{match.group(1)}' yang sudah "
+                    "dijelaskan pada halaman Penjelasan Umum."
+                ),
+                (
+                    "Hapus catatan ini; simbol baku cukup dijelaskan sekali di Penjelasan Umum"
+                    + ("." if verified else " (pastikan Penjelasan Umum publikasi memuatnya).")
+                ),
+                f"{PEDOMAN} (PDF 109 butir b dan PDF 111 butir c, catatan yang sama dinyatakan di penjelasan umum)",
+                needs_verification=not verified,
+                rule="standard_symbol_note",
+                bbox=line.bbox,
+            )
+        )
+    return findings
+
+
+def _rule_tilde_percent(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    for line in lines:
+        for match in _TILDE_PERCENT_RE.finditer(line.text):
+            findings.append(
+                _finding(
+                    page_number,
+                    "Angka di Luar Tabel",
+                    f"Tertulis '{match.group(0)}'.",
+                    "Simbol '~0' hanya untuk sel tabel; di luar tabel angka ditulis lengkap.",
+                    "Ganti menjadi '0,00%' (tanpa tanda minus bila arah sudah ditunjukkan panah).",
+                    f"{PEDOMAN} (PDF 109, simbol ~0 untuk isi sel tabel)",
+                    rule="tilde_percent",
+                    bbox=line.bbox,
+                )
+            )
+    return findings
+
+
+def _rule_foreign_italic(
+    page_number: int, lines: list[Line], context: StyleContext
+) -> list[dict]:
+    findings = []
+    seen: set[str] = set()
+    for line in lines:
+        for span in line.spans:
+            if span.italic or span.size < 6:
+                continue
+            for word in _words(span.text):
+                lowered = word.casefold()
+                if lowered in _INDONESIAN_HOMOGRAPHS or lowered in seen:
+                    continue
+                known = lowered in _FOREIGN_TERMS or lowered in context.italic_terms
+                if not known or len(lowered) < 4:
+                    continue
+                # Skip words embedded in a longer foreign phrase that is
+                # entirely upright on purpose (e.g. proper names in caps).
+                if word.isupper() and len(word) > 3:
+                    continue
+                seen.add(lowered)
+                findings.append(
+                    _finding(
+                        page_number,
+                        "Istilah Asing",
+                        f"Tertulis '{word}' dengan huruf tegak.",
+                        f"Istilah asing '{word}' belum dicetak miring.",
+                        f"Cetak miring (italic) kata '{word}'.",
+                        f"{PEDOMAN} (PDF 116, narasi mengikuti aturan huruf miring)",
+                        rule="foreign_italic",
+                        bbox=span.bbox,
+                    )
+                )
+    return findings
+
+
+def _rule_title_case(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    used: set[int] = set()
+    for line in lines:
+        if id(line) in used or not _TITLE_START_RE.match(line.text):
+            continue
+        if line.text.startswith("Lanjutan"):
+            continue
+        group = _title_lines(lines, line)
+        used.update(id(item) for item in group)
+        title = " ".join(item.text for item in sorted(group, key=lambda item: (item.bbox[1], item.bbox[0])))
+        body = _TITLE_START_RE.sub("", title, count=1)
+        body_no_paren = re.sub(r"\([^)]*(?:\)|$)", " ", body)
+        italic_words = {
+            word.casefold()
+            for item in group
+            for span in item.spans
+            if span.italic
+            for word in _words(span.text)
+        }
+        for word in _words(body_no_paren):
+            lowered = word.casefold()
+            if (
+                not word[0].islower()
+                or lowered in _TITLE_LOWER_WORDS
+                or lowered in italic_words
+                or "-" in word
+                or len(word) < 3
+            ):
+                continue
+            corrected = word[0].upper() + word[1:]
+            findings.append(
+                _finding(
+                    page_number,
+                    "Judul Tabel/Gambar",
+                    f"Tertulis '{word}' pada judul '{title[:120]}'.",
+                    f"Kata '{word}' pada judul belum diawali huruf kapital (Capitalize Each Word).",
+                    f"Ubah '{word}' menjadi '{corrected}'.",
+                    f"{PEDOMAN} (PDF 105, Judul Tabel butir e)",
+                    rule="title_case",
+                    bbox=line.bbox,
+                )
+            )
+    return findings
+
+
+def _rule_caps_heading(page_number: int, lines: list[Line]) -> list[dict]:
+    """A heading written in capitals with one line/word left in mixed case."""
+    findings = []
+    by_block: dict[int, list[Line]] = {}
+    for line in lines:
+        by_block.setdefault(line.block, []).append(line)
+    for block_lines in by_block.values():
+        block_lines.sort(key=lambda line: line.bbox[1])
+        if len(block_lines) < 2:
+            continue
+        size = block_lines[0].size
+        if any(abs(line.size - size) > 0.6 for line in block_lines) or size < 11:
+            continue
+        words = [word for line in block_lines for word in _words(line.text) if len(word) > 1]
+        if len(words) < 4:
+            continue
+        upper = [word for word in words if word.isupper()]
+        mixed = [word for word in words if not word.isupper() and word[0].isupper()]
+        if len(upper) < 3 or len(upper) / len(words) < 0.7 or not mixed:
+            continue
+        for word in mixed:
+            findings.append(
+                _finding(
+                    page_number,
+                    "Judul",
+                    f"Tertulis '{word}' pada judul berhuruf kapital semua.",
+                    "Judul ditulis dengan huruf kapital semua, tetapi satu kata tidak.",
+                    f"Ubah '{word}' menjadi '{word.upper()}' agar seragam.",
+                    f"{PEDOMAN} (PDF 73, judul UPPERCASE atau Capitalize Each Word secara konsisten)",
+                    rule="caps_heading",
+                    bbox=block_lines[0].bbox,
+                )
+            )
+    return findings
+
+
+def _numeric_lines(lines: list[Line]) -> list[Line]:
+    return [line for line in lines if _is_numeric_cell(line.text)]
+
+
+def _rule_top_align(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    numeric = [line for line in _numeric_lines(lines) if not re.fullmatch(r"(?:19|20)\d{2}\*{0,3}", line.text)]
+    if len(numeric) < 6:
+        return findings
+    textual = [
+        line
+        for line in lines
+        if re.search(r"[A-Za-z]{2,}", line.text) and not _TITLE_START_RE.match(line.text)
+    ]
+    # (a) Multi-line stub label whose values are not aligned to its first line.
+    labels: list[list[Line]] = []
+    for line in sorted(textual, key=lambda line: (round(line.bbox[0]), line.bbox[1])):
+        if (
+            labels
+            and abs(labels[-1][-1].bbox[0] - line.bbox[0]) <= 3
+            and 0 < line.bbox[1] - labels[-1][-1].bbox[1] <= labels[-1][-1].height * 1.35
+            and abs(line.size - labels[-1][-1].size) < 0.6
+        ):
+            labels[-1].append(line)
+        else:
+            labels.append([line])
+    for label in labels:
+        if len(label) < 2:
+            continue
+        top, bottom = label[0], label[-1]
+        right_edge = max(item.bbox[2] for item in label)
+        values = [
+            line
+            for line in numeric
+            if line.bbox[0] > right_edge
+            and top.bbox[1] - 1 <= line.cy <= bottom.bbox[3] + 1
+        ]
+        if len(values) < 2:
+            continue
+        centres = sorted({round(line.cy) for line in values})
+        if centres[-1] - centres[0] > 2:
+            continue
+        offset = values[0].cy - top.cy
+        if offset <= top.height * 0.3:
+            continue
+        label_text = " ".join(item.text for item in label)
+        findings.append(
+            _finding(
+                page_number,
+                "Tata Letak Tabel",
+                f"Baris '{label_text[:80]}' dengan angka '{values[0].text}'.",
+                "Angka pada baris ini tidak sejajar (top align) dengan baris pertama label stub yang terdiri atas beberapa baris.",
+                "Atur perataan vertikal sel menjadi rata atas (top align) agar angka sejajar dengan baris pertama label.",
+                REVIEWER_PATTERN,
+                rule="top_align_values",
+                bbox=values[0].bbox,
+            )
+        )
+    # (b) Merged stub cell (e.g. a year) centred against several rows.
+    for line in lines:
+        if not re.fullmatch(r"(?:19|20)\d{2}\*{0,3}", line.text.strip()):
+            continue
+        neighbours = [
+            other
+            for other in textual
+            if other.bbox[0] > line.bbox[2]
+            and other.bbox[0] - line.bbox[2] < 120
+            and abs(other.cy - line.cy) < 120
+        ]
+        # The neighbouring labels must form one left-aligned column.
+        if len(neighbours) < 4:
+            continue
+        column_x = statistics.median(other.bbox[0] for other in neighbours)
+        column = [other for other in neighbours if abs(other.bbox[0] - column_x) <= 3]
+        above = [other for other in column if other.cy < line.cy - 3]
+        below = [other for other in column if other.cy > line.cy + 3]
+        same = [other for other in column if abs(other.cy - line.cy) <= 3]
+        if same or not above or not below:
+            continue
+        # Walk upward through the evenly spaced column to the group's first row.
+        above.sort(key=lambda other: other.cy, reverse=True)
+        pitches = sorted(
+            b.cy - a.cy for a, b in zip(sorted(column, key=lambda o: o.cy), sorted(column, key=lambda o: o.cy)[1:])
+        )
+        pitch = statistics.median(pitches) if pitches else line.height
+        first = above[0]
+        for other in above[1:]:
+            if first.cy - other.cy > pitch * 1.5:
+                break
+            first = other
+        group_below = [other for other in below if other.cy - line.cy <= (line.cy - first.cy) + pitch * 1.5]
+        if not group_below:
+            continue
+        findings.append(
+            _finding(
+                page_number,
+                "Tata Letak Tabel",
+                f"Label '{line.text.strip()}' berada di tengah rentang baris '{first.text}' dan seterusnya.",
+                f"Label sel gabungan '{line.text.strip()}' diletakkan di tengah secara vertikal, tidak sejajar dengan baris pertamanya.",
+                f"Atur sel '{line.text.strip()}' menjadi rata atas (top align) agar sejajar dengan baris '{first.text}'.",
+                REVIEWER_PATTERN,
+                rule="top_align_merged",
+                bbox=line.bbox,
+            )
+        )
+    return findings
+
+
+def _rule_title_spacing(
+    page_number: int, page, lines: list[Line], context: StyleContext
+) -> list[dict]:
+    findings = []
+    if not any(_TITLE_START_RE.match(line.text) for line in lines):
+        return findings
+    fills: list[fitz.Rect] = []
+    if any(re.match(r"^(?:Lanjutan\s+)?Tabel\s+\d", line.text) for line in lines):
+        try:
+            # get_cdrawings is ~10x faster than get_drawings on map pages.
+            drawings = page.get_cdrawings()
+        except Exception:
+            drawings = []
+        for drawing in drawings:
+            if drawing.get("fill") is None:
+                continue
+            rect = fitz.Rect(drawing.get("rect"))
+            if rect.width > 100:
+                fills.append(rect)
+    used: set[int] = set()
+    typical_pitch = context.typical_title_pitch
+    for line in lines:
+        if id(line) in used or not _TITLE_START_RE.match(line.text):
+            continue
+        group = sorted(_title_lines(lines, line), key=lambda item: item.bbox[1])
+        used.update(id(item) for item in group)
+        bottom = max(item.bbox[3] for item in group)
+        title_text = " ".join(item.text for item in group)
+        below = [
+            rect
+            for rect in fills
+            if rect.y0 >= bottom - 3 and rect.x0 < line.bbox[2] and rect.x1 > line.bbox[0]
+        ]
+        if below:
+            gap = min(rect.y0 for rect in below) - bottom
+            if gap < 3.0:
+                findings.append(
+                    _finding(
+                        page_number,
+                        "Tata Letak Tabel",
+                        f"Judul '{title_text[:90]}' menempel pada tabel di bawahnya.",
+                        f"Tidak ada jarak antara judul {_TITLE_START_RE.match(title_text).group(0)} dan badan tabelnya.",
+                        "Beri jarak (spasi) antara judul tabel dan tabelnya, seragam dengan tabel lain.",
+                        REVIEWER_PATTERN,
+                        rule="title_table_gap",
+                        bbox=line.bbox,
+                    )
+                )
+        tops = sorted({round(item.bbox[1], 1) for item in group})
+        if typical_pitch and len(tops) >= 2 and not line.text.startswith("Lanjutan"):
+            ratio = (tops[1] - tops[0]) / max(1.0, line.size)
+            if ratio > typical_pitch * 1.25 and ratio - typical_pitch > 0.25:
+                findings.append(
+                    _finding(
+                        page_number,
+                        "Judul Tabel/Gambar",
+                        f"Judul '{title_text[:90]}' memiliki jarak antarbaris lebih renggang.",
+                        f"Jarak antara baris pertama dan kedua judul {_TITLE_START_RE.match(title_text).group(0)} lebih besar daripada judul lain di publikasi ini.",
+                        "Perkecil jarak antarbaris judul agar sama dengan judul tabel/gambar lainnya.",
+                        REVIEWER_PATTERN,
+                        rule="title_line_pitch",
+                        bbox=line.bbox,
+                    )
+                )
+    return findings
+
+
+def _rule_header_repeats_title(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    for line in lines:
+        if not re.match(r"^Tabel\s+\d", line.text):
+            continue
+        group = _title_lines(lines, line)
+        title = " ".join(item.text for item in group)
+        title_key = re.sub(r"[^a-z0-9]+", " ", _TITLE_START_RE.sub("", title).casefold()).strip()
+        bottom = max(item.bbox[3] for item in group)
+        for other in lines:
+            if other in group or not (0 < other.bbox[1] - bottom <= 45):
+                continue
+            key = re.sub(r"[^a-z0-9]+", " ", other.text.casefold()).strip()
+            if len(key) >= 15 and len(key.split()) >= 3 and key in title_key:
+                findings.append(
+                    _finding(
+                        page_number,
+                        "Judul Kolom",
+                        f"Judul kolom '{other.text}' mengulang judul tabel.",
+                        f"Judul kolom '{other.text}' hanya mengulang judul tabel sehingga tidak menambah informasi.",
+                        f"Hapus judul kolom '{other.text}' (beserta garis di bawahnya bila ada).",
+                        REVIEWER_PATTERN,
+                        rule="header_repeats_title",
+                        bbox=other.bbox,
+                    )
+                )
+    return findings
+
+
+def detect_style_findings(
+    path: Path,
+    page_numbers: list[int],
+    context: StyleContext | None = None,
+) -> list[dict]:
+    """Run every layout/typography rule on the requested PDF pages."""
+    context = context or StyleContext()
+    findings: list[dict] = []
+    try:
+        document = fitz.open(path)
+    except Exception:
+        return findings
+    try:
+        for page_number in page_numbers:
+            if not 1 <= page_number <= len(document):
+                continue
+            page = document[page_number - 1]
+            # Each page is used by exactly one batch, so release the cache.
+            lines = context.page_lines.pop(page_number, None)
+            if lines is None:
+                lines = _page_lines(page)
+            if not lines:
+                continue
+            for rule_findings in (
+                _rule_table_dash(page_number, lines),
+                _rule_mark_spacing(page_number, lines),
+                _rule_standard_symbol_notes(page_number, lines, context),
+                _rule_tilde_percent(page_number, lines),
+                _rule_foreign_italic(page_number, lines, context),
+                _rule_title_case(page_number, lines),
+                _rule_caps_heading(page_number, lines),
+                _rule_top_align(page_number, lines),
+                _rule_title_spacing(page_number, page, lines, context),
+                _rule_header_repeats_title(page_number, lines),
+            ):
+                findings.extend(rule_findings)
+    finally:
+        document.close()
+    return _merge_repeated(findings)
+
+
+def _merge_repeated(findings: list[dict]) -> list[dict]:
+    """One finding per rule per page for repetitive cell-level issues."""
+    merged: list[dict] = []
+    grouped: dict[tuple[int, str], list[dict]] = {}
+    for finding in findings:
+        if finding["_rule"] in {"table_dash", "mark_spacing", "top_align_values"}:
+            grouped.setdefault((finding["pdf_page"], finding["_rule"]), []).append(finding)
+        else:
+            merged.append(finding)
+    for items in grouped.values():
+        first = dict(items[0])
+        if len(items) > 1:
+            first["issue"] = f"{first['issue']} Terjadi pada {len(items)} sel/baris di halaman ini."
+            first["_bboxes"] = [item["_bbox"] for item in items]
+        merged.append(first)
+    merged.sort(key=lambda item: item["pdf_page"])
+    return merged

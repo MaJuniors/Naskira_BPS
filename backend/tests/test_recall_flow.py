@@ -33,13 +33,13 @@ class CandidateProvider:
                     "section": "Judul Tabel",
                     "severity": "minor",
                     "evidence": (
-                        "Judul tabel memuat kata menurut pada frasa "
-                        "Penduduk menurut Kelompok Umur."
+                        "Judul tabel memuat kata kelompok pada frasa "
+                        "Penduduk Menurut kelompok Umur."
                     ),
                     "issue": (
-                        "Kata menurut pada judul tabel menggunakan huruf kecil."
+                        "Kata kelompok pada judul tabel menggunakan huruf kecil."
                     ),
-                    "suggestion": "Ubah 'menurut' menjadi 'Menurut'.",
+                    "suggestion": "Ubah 'kelompok' menjadi 'Kelompok'.",
                     "needs_verification": False,
                 }
             ],
@@ -84,7 +84,7 @@ class RecallFlowTests(unittest.IsolatedAsyncioTestCase):
         )
         document = PdfDocument(
             path=pdf_path,
-            pages=[PdfPage(1, "Tabel 1 Penduduk menurut Kelompok Umur", "1")],
+            pages=[PdfPage(1, "Tabel 1 Penduduk Menurut kelompok Umur", "1")],
         )
         provider = CandidateProvider(fail_first=fail_first)
         service = AnalysisService(database, provider, settings())

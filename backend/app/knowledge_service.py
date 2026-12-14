@@ -11,7 +11,7 @@ from .pdf_service import extract_pdf
 
 
 ALLOWED_REFERENCE_EXTENSIONS = {".pdf", ".xlsx", ".txt", ".md"}
-INDEX_FORMAT_VERSION = "typed-rag-v4-page-aware-text"
+INDEX_FORMAT_VERSION = "typed-rag-v5-reviewer-notes-only"
 _NUMBERED_ITEM_RE = re.compile(r"(?m)(?=^\s*\d{1,3}\s*[.)，,]\s+)")
 
 
@@ -143,6 +143,52 @@ class KnowledgeService:
     def delete_source(self, source_id: str) -> bool:
         return self.database.delete_knowledge_source(source_id) is not None
 
+    def _monitoring_note_chunks(self, workbook) -> list[dict]:
+        """Index only reviewer notes from ARC monitoring sheets."""
+        chunks: list[dict] = []
+        for sheet in workbook.worksheets:
+            note_col = title_col = None
+            region = ""
+            for row_index, row in enumerate(sheet.iter_rows(values_only=True), start=1):
+                cells = [_clean_reference_value(value) for value in row]
+                if note_col is None:
+                    lowered = [cell.casefold() for cell in cells]
+                    if "catatan" in lowered and any(
+                        cell.startswith("judul publikasi") for cell in lowered
+                    ):
+                        note_col = lowered.index("catatan")
+                        title_col = next(
+                            index
+                            for index, cell in enumerate(lowered)
+                            if cell.startswith("judul publikasi")
+                        )
+                    elif any(cell.startswith("BPS ") for cell in cells):
+                        region = next(cell for cell in cells if cell.startswith("BPS "))[:120]
+                    continue
+                if note_col >= len(row):
+                    continue
+                raw_note = row[note_col]
+                note = _clean_reference_value(raw_note)
+                if len(note) < 15 or re.fullmatch(r"[\d\s:/-]+", note):
+                    continue
+                title = cells[title_col] if title_col is not None and title_col < len(cells) else ""
+                items = _split_numbered_items(raw_note) or [_clean_reference_block(raw_note)]
+                for point_index, item in enumerate(items, start=1):
+                    content_parts = [f"Sheet: {sheet.title}", f"Baris {row_index}"]
+                    context = " | ".join(part for part in (region, title) if part)
+                    if context:
+                        content_parts.append(f"Konteks publikasi: {context[:300]}")
+                    content_parts.append(f"Komentar reviewer: {item[: self.chunk_chars]}")
+                    chunks.append(
+                        {
+                            "page_label": (
+                                f"Sheet {sheet.title}, baris {row_index}, poin {point_index}"
+                            ),
+                            "content": "\n".join(content_parts),
+                        }
+                    )
+        return chunks
+
     def _extract_chunks(self, path: Path, extension: str) -> list[dict]:
         if extension == ".pdf":
             document = extract_pdf(path)
@@ -163,6 +209,14 @@ class KnowledgeService:
             return chunks
         if extension == ".xlsx":
             workbook = load_workbook(path, read_only=True, data_only=True)
+            monitoring_chunks = self._monitoring_note_chunks(workbook)
+            if monitoring_chunks:
+                # Lembar hasil pemantauan (seperti Lampiran 6 Juli) berisi
+                # ribuan baris tanggal rilis/jumlah halaman. Hanya kolom
+                # Catatan reviewer yang relevan untuk pemeriksaan naskah;
+                # baris lain hanya mengotori hasil pencarian RAG.
+                workbook.close()
+                return monitoring_chunks
             chunks = []
             for sheet in workbook.worksheets:
                 for row_index, row in enumerate(sheet.iter_rows(values_only=True), start=1):
