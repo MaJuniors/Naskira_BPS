@@ -421,18 +421,10 @@ def _high_confidence_text_rules(batch) -> list[dict]:
                 original = match.group(0)
                 # Rentang tahun dengan tanda hubung/en dash sudah benar
                 # (keputusan reviewer); "dan" tidak disarankan otomatis.
+                # Khusus judul tabel/gambar ditangani style_rules (title_two_years).
                 if difference == 1:
                     continue
-                if difference == 1:
-                    corrected = f"{first} dan {second}"
-                    append(
-                        page,
-                        "Rentang Tahun",
-                        f"Tertulis '{original}'.",
-                        "Dua tahun dihubungkan dengan tanda pisah/tanda hubung.",
-                        f"Ubah '{original}' menjadi '{corrected}'.",
-                    )
-                elif difference > 1 and (separator != "–" or before or after):
+                if difference > 1 and (separator != "–" or before or after):
                     corrected = f"{first}–{second}"
                     append(
                         page,
@@ -2042,6 +2034,7 @@ class AnalysisService:
                                     path,
                                     [page.number for page in batch.pages],
                                     style_context,
+                                    set(getattr(self.settings, "house_fonts", set()) or set()),
                                 )
                             )
                         except Exception:

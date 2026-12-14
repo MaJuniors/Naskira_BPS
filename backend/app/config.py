@@ -162,6 +162,10 @@ class Settings:
     crosscheck_enabled: bool = _as_bool(os.getenv("CROSSCHECK_ENABLED"), True)
     # Aturan tata letak/tipografi dari struktur PDF (Pedoman + pola reviewer).
     style_rules_enabled: bool = _as_bool(os.getenv("STYLE_RULES_ENABLED"), True)
+    # Font utama publikasi (bab lain). Kosongkan HOUSE_FONTS untuk mematikan cek.
+    house_fonts: frozenset = frozenset(
+        item.strip() for item in (os.getenv("HOUSE_FONTS", "Metropolis")).split(",") if item.strip()
+    )
     auto_index_knowledge: bool = _as_bool(os.getenv("AUTO_INDEX_KNOWLEDGE"), True)
     persist_uploads_in_database: bool = _as_bool(
         os.getenv("PERSIST_UPLOADS_IN_DATABASE"), True

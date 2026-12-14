@@ -165,3 +165,28 @@ class TotalRowAndNoteTests(unittest.TestCase):
         flagged = _rule_total_row_style(2, context)
         self.assertEqual(len(flagged), 3)
         self.assertIn("putih", flagged[0]["suggestion"])
+
+
+class LampiranRuleTests(unittest.TestCase):
+    def test_lampiran_patterns(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "lampiran.pdf"
+            document = fitz.open()
+            page = document.new_page(width=480, height=680)
+            page.insert_text((40, 60), "Tabel 2.1", fontname="hebo", fontsize=10)
+            page.insert_text((100, 60), "Luas Panen Jagung (Ribu Hektare), 2024-2025", fontname="hebo", fontsize=10)
+            page.insert_text((40, 200), "Sumber : Survei KSA", fontsize=7)
+            page.insert_text((40, 220), "Catatan:", fontsize=7)
+            page.insert_text((40, 260), "Inflasi naik 2.5% y on y.", fontsize=10)
+            page.insert_text((40, 280), "Katalog BPS 1234567", fontsize=10)
+            page.insert_text((40, 300), "ISSN: 2502-8227", fontsize=10)
+            document.new_page(width=480, height=680).insert_text((230, 660), "iv", fontsize=9)
+            document.save(path)
+            document.close()
+            context = build_style_context(path)
+            rules = {item["_rule"] for item in detect_style_findings(path, [1, 2], context)}
+        for expected in (
+            "title_two_years", "title_unit_case", "colon_space", "empty_note",
+            "decimal_point", "yony_hyphen", "katalog_format", "issn_colon", "blank_page_number",
+        ):
+            self.assertIn(expected, rules)

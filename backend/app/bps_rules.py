@@ -46,7 +46,7 @@ JANGAN DILAPORKAN (sering salah sasaran):
  - Istilah yang sudah baku dalam bahasa Indonesia (data, indeks, inflasi, standar, total, tren).
  - Teks yang tampak tergabung/terpotong hanya karena hasil ekstraksi PDF.
  - Nama diri, nama lembaga, dan singkatan resmi.
- - Rentang tahun yang memakai tanda hubung/en dash (mis. 2024–2025): itu rentang waktu dan sudah benar; jangan pernah menyarankan "2024 dan 2025".
+ - Rentang tahun di narasi/infografis yang memakai tanda hubung/en dash (mis. 2024–2025): sudah benar; jangan sarankan "2024 dan 2025". (Judul tabel/gambar diperiksa otomatis.)
  - Kata yang TIDAK tertulis persis di teks halaman. Bukti harus kutipan apa adanya; jangan mengarang salah ketik (mis. "Badang") yang tidak ada di PDF.
  - Penanda tata letak seperti "BLOK 3" atau "BARIS 2": itu label internal, bukan isi dokumen.
 """
