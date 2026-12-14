@@ -557,6 +557,6 @@ def render_pages_base64(path: Path, page_numbers: list[int], scale: float = 1.15
             if page_number < 1 or page_number > len(document):
                 continue
             page = document[page_number - 1]
-            pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False, annots=False)
             images.append(base64.b64encode(pixmap.tobytes("jpeg", jpg_quality=72)).decode("ascii"))
     return images
