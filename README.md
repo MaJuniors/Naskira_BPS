@@ -20,9 +20,9 @@ Groq API (model `openai/gpt-oss-20b`). Versi ini tidak memerlukan model lokal.
 
    ```env
    GROQ_API_KEY=isi_key_akun_anda
-   GROQ_ANALYSIS_MODEL=openai/gpt-oss-20b
+   GROQ_ANALYSIS_MODEL=openai/gpt-oss-120b
    GROQ_CHAT_MODEL=openai/gpt-oss-20b
-   GROQ_VERIFIER_MODEL=openai/gpt-oss-20b
+   GROQ_VERIFIER_MODEL=openai/gpt-oss-120b
    MAX_FILE_MB=50
    ```
 
@@ -98,8 +98,8 @@ Referensi resmi platform:
 
 | Peran | Variabel | Default |
 |---|---|---|
-| Pencarian kandidat | `GROQ_ANALYSIS_MODEL` | `openai/gpt-oss-20b` |
-| Cross-check (verifier) | `GROQ_VERIFIER_MODEL` | `openai/gpt-oss-20b` |
+| Pencarian kandidat | `GROQ_ANALYSIS_MODEL` | `openai/gpt-oss-120b` |
+| Cross-check (verifier) | `GROQ_VERIFIER_MODEL` | `openai/gpt-oss-120b` |
 | Chat/follow-up | `GROQ_CHAT_MODEL` | `openai/gpt-oss-20b` |
 
 ID model Groq wajib memakai bentuk lengkap seperti `openai/gpt-oss-20b`;

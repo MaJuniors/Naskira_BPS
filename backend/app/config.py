@@ -35,6 +35,9 @@ def _as_bool(value: str | None, default: bool = False) -> bool:
 
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+# Pemeriksaan dokumen memakai model yang lebih besar (lebih teliti, ~500 token/detik);
+# chat tetap memakai 20b agar jawaban cepat.
+DEFAULT_GROQ_ANALYSIS_MODEL = "openai/gpt-oss-120b"
 
 # Ollama-style IDs that were used before the Groq migration. Groq rejects them,
 # so they are mapped to the Groq ID instead of being sent to the API.
@@ -44,8 +47,8 @@ _OLLAMA_TO_GROQ_MODEL = {
 }
 
 
-def _groq_model(name: str) -> str:
-    value = (os.getenv(name) or "").strip() or DEFAULT_GROQ_MODEL
+def _groq_model(name: str, default: str = DEFAULT_GROQ_MODEL) -> str:
+    value = (os.getenv(name) or "").strip() or default
     return _OLLAMA_TO_GROQ_MODEL.get(value, value)
 
 
@@ -79,9 +82,9 @@ class Settings:
     groq_api_key: str = os.getenv("GROQ_API_KEY", "").strip()
 
     # Groq model IDs must use the full Groq form, e.g. "openai/gpt-oss-20b".
-    groq_analysis_model: str = _groq_model("GROQ_ANALYSIS_MODEL")
+    groq_analysis_model: str = _groq_model("GROQ_ANALYSIS_MODEL", DEFAULT_GROQ_ANALYSIS_MODEL)
     groq_chat_model: str = _groq_model("GROQ_CHAT_MODEL")
-    groq_verifier_model: str = _groq_model("GROQ_VERIFIER_MODEL")
+    groq_verifier_model: str = _groq_model("GROQ_VERIFIER_MODEL", DEFAULT_GROQ_ANALYSIS_MODEL)
 
     # These tuning names predate the Groq migration; the Groq provider uses
     # them for timeout and max_completion_tokens.
