@@ -130,6 +130,23 @@ class FollowUpEditTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SELURUH 12 temuan", provider.prompts[-1])
 
 
+    async def test_user_correction_removes_finding_instead_of_insisting(self):
+        # Screenshot: "Rp13.261 tidak menggunakan spasi temuan yang benar".
+        provider = ScriptedProvider(
+            {
+                "reply": "Baik, Rp13.261 tanpa spasi sudah benar; temuan nomor 4 saya hapus.",
+                "edits": [{"nomor": 4, "aksi": "hapus"}],
+            }
+        )
+        events, chat = await self.run_follow_up(
+            provider, "Rp13.261 tidak menggunakan spasi temuan yang benar"
+        )
+        self.assertEqual(len(chat["activeFindings"]), 11)
+        self.assertEqual(events[-1]["message"]["kind"], "findings")
+        self.assertIn("keputusannya final", provider.prompts[-1])
+        self.assertIn('"bukti"', provider.prompts[-1])
+
+
 class FollowUpHelperTests(unittest.TestCase):
     def test_parse_accepts_english_keys_and_skips_invalid(self):
         result = _parse_follow_up_edits(
@@ -164,6 +181,21 @@ class FollowUpHelperTests(unittest.TestCase):
         compact, note = _follow_up_context("cek temuan nomor 7", findings)
         self.assertEqual([item["nomor"] for item in compact], [7])
         self.assertIn("Total temuan aktif 60", note)
+
+
+class CorrectionRoutingTests(unittest.TestCase):
+    def test_corrections_without_command_words_use_structured_path(self):
+        from backend.app.analysis_service import _requires_structured_follow_up
+
+        for message in (
+            "Rp13.261 tidak menggunakan spasi temuan yang benar",
+            "temuan 4 saran perbaikan Rp13.261 Rp dan nilai digabung",
+            "temuan nomor 2 salah, itu sudah benar",
+            "seharusnya pakai en dash",
+        ):
+            self.assertTrue(_requires_structured_follow_up(message), message)
+        for message in ("ada beberapa kesalahan", "apa dasar pedoman temuan 3?", "jelaskan temuan urgent"):
+            self.assertFalse(_requires_structured_follow_up(message), message)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import React from "react";
 import FileAttachment from "./FileAttachment.jsx";
 import FindingsMessage from "./FindingsMessage.jsx";
+import RichText from "./RichText.jsx";
 import { formatTime } from "../utils/format.js";
 
 export default function ChatMessage({ message, onExport, onAsk, fixed, onToggleFixed }) {
@@ -28,7 +29,13 @@ export default function ChatMessage({ message, onExport, onAsk, fixed, onToggleF
                 <FileAttachment file={message.file} compact />
               </div>
             )}
-            {message.text && !isFindings && <p className="chat-bubble-text">{message.text}</p>}
+            {message.text && !isFindings && (
+              isUser ? (
+                <p className="chat-bubble-text">{message.text}</p>
+              ) : (
+                <RichText className="chat-bubble-text" text={message.text} />
+              )
+            )}
             {isFindings && (
               <FindingsMessage
                 summary={message.summary || message.text}

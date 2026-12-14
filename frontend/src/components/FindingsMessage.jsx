@@ -9,6 +9,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { useToast } from "../context/ToastContext.jsx";
+import RichText from "./RichText.jsx";
 import { findingKey } from "../utils/doneStore.js";
 
 const SEVERITIES = ["urgent", "major", "minor"];
@@ -97,7 +98,7 @@ export default function FindingsMessage({
 
   return (
     <div className="findings-message">
-      {summary && <p className="findings-summary">{summary}</p>}
+      {summary && <RichText className="findings-summary" text={summary} />}
 
       {findings.length === 0 ? (
         <p className="findings-empty">Tidak ada kandidat kesalahan yang tersimpan.</p>

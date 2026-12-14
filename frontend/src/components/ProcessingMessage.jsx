@@ -1,5 +1,6 @@
 import React from "react";
 import { Check, Loader2 } from "lucide-react";
+import RichText from "./RichText.jsx";
 
 const ANALYSIS_STEPS = [
   "Membaca dokumen",
@@ -65,7 +66,7 @@ export default function ProcessingMessage({
           </div>
         )}
         {detail && <div className="processing-detail">{detail}</div>}
-        {streamedText && <p className="processing-streamed-text">{streamedText}</p>}
+        {streamedText && <RichText className="processing-streamed-text" text={streamedText} />}
         {findingCount > 0 && (
           <div className="processing-count">{findingCount} kandidat temuan terkumpul</div>
         )}

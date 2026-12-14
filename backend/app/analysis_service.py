@@ -903,9 +903,39 @@ def _dedupe_findings(findings: list[dict]) -> list[dict]:
     return output
 
 
+# Koreksi dari reviewer sering tidak memakai kata perintah: "Rp13.261 tidak
+# menggunakan spasi, temuan yang benar", "temuan 4 saran perbaikan ... digabung".
+# Kalimat seperti itu harus bisa mengubah/menghapus temuan, bukan dijawab
+# dengan teks yang tetap membela temuan lama.
+_CORRECTION_MARKERS = re.compile(
+    r"\b(salah|keliru|tidak tepat|kurang tepat|seharusnya|harusnya|mestinya|"
+    r"yang benar|sudah benar|sudah tepat|tidak perlu|bukan kesalahan|bukan temuan|"
+    r"tidak salah|tidak menggunakan|tidak memakai|tanpa spasi|"
+    r"di(?:hapus|buang|ubah|ganti|gabung|perbaiki|revisi|koreksi|hilangkan)|"
+    r"perbaiki|betulkan|benarkan)\b",
+    flags=re.IGNORECASE,
+)
+_FINDING_REFERENCE_RE = re.compile(
+    r"\b(?:temuan|nomor|no\.?|saran)\s*(?:nomor\s*)?\d+\b", flags=re.IGNORECASE
+)
+
+
 def _requires_structured_follow_up(message: str) -> bool:
-    """Only finding-changing commands need the slower structured response."""
-    return bool(_ACTION_MARKERS.search(message or ""))
+    """Finding-changing commands and corrections need the structured response."""
+    text = message or ""
+    if _ACTION_MARKERS.search(text):
+        return True
+    is_question = "?" in text or bool(_QUESTION_START_RE.match(text))
+    if is_question:
+        return False
+    # Koreksi dan "temuan 4 saran perbaikan ..." adalah instruksi, bukan pertanyaan.
+    return bool(_CORRECTION_MARKERS.search(text) or _FINDING_REFERENCE_RE.search(text))
+
+
+_QUESTION_START_RE = re.compile(
+    r"^\s*(?:kenapa|mengapa|apa|apakah|bagaimana|gimana|jelaskan|berapa|di ?mana|kapan|siapa)\b",
+    flags=re.IGNORECASE,
+)
 
 
 _QUICK_CHAT_RE = re.compile(
@@ -1006,6 +1036,7 @@ def _compact_findings_for_chat(findings: list[dict], numbers: list[int] | None =
             "halaman_buku": item.get("bookPage") or item.get("book_page"),
             "bagian": item.get("section"),
             "tingkat": item.get("severity"),
+            "bukti": str(item.get("evidence") or "")[:200],
             "temuan": str(item.get("issue") or "")[:260],
             "saran": str(item.get("suggestion") or "")[:260],
         }
@@ -2413,7 +2444,8 @@ Aturan:
 - Gunakan hanya informasi dari percakapan dan temuan aktif di atas, dan sebut temuan dengan nomornya.
 - Jangan mengaku telah melihat halaman atau bukti baru.
 - Jika permintaan pengguna ambigu, tanyakan satu pertanyaan singkat untuk memperjelas.
-- Pada jawaban ini daftar temuan tidak berubah. Bila pengguna ingin menghapus atau mengubah temuan, minta ia menyebut nomor temuannya, misalnya "hapus temuan nomor 3"."""
+- Pada jawaban ini daftar temuan tidak berubah. Jangan menulis seolah-olah temuan sudah diubah (misalnya "Saran baru: ..."). Bila pengguna ingin menghapus atau mengubah temuan, minta ia menyebut nomor temuannya, misalnya "hapus temuan nomor 3".
+- Tulis teks biasa yang rapi; boleh daftar berpoin dengan "- ", tetapi jangan memakai ** atau tabel."""
                     messages = [
                         {"role": "system", "content": SYSTEM_PROMPT},
                         *history,
@@ -2468,10 +2500,14 @@ Cara mengubah temuan:
 - Gabung dua temuan: ubah salah satunya, lalu hapus yang lain.
 - "Tampilkan hanya" atau "sisakan" temuan tertentu: isi keep_only dengan nomor yang dipertahankan.
 - Finalisasi hanya bila pengguna memintanya: finalize=true.
-- Jika pengguna tidak jelas menyebut temuan mana (misalnya "hapus salah satu"), JANGAN mengubah apa pun: biarkan edits kosong dan tanyakan nomor temuan yang dimaksud di reply.
+- Pengguna adalah reviewer BPS dan keputusannya final. Jangan membela temuan lama, jangan berdebat, dan jangan menambah variasi sendiri (misalnya spasi non-breaking) yang tidak diminta.
+- Jika pengguna menyatakan teks di dokumen sudah benar atau temuan itu salah (contoh: "Rp13.261 tidak menggunakan spasi, temuan yang benar"), hapus temuan tersebut: {{"nomor": n, "aksi": "hapus"}}.
+- Jika pengguna memberi bentuk yang benar, ubah saran agar memakai bentuk pengguna persis karakter demi karakter.
+- Temuan boleh dikenali dari nomornya, dari nomor yang disebut pada pesan sebelumnya, atau dari kutipan unik (mis. "Rp13.261") yang hanya cocok dengan satu temuan pada kolom bukti/temuan/saran.
+- Jika pengguna tidak jelas menyebut temuan mana (misalnya "hapus salah satu") dan tidak ada kutipan unik, JANGAN mengubah apa pun: biarkan edits kosong dan tanyakan nomor temuan yang dimaksud di reply.
 - Pertanyaan biasa: edits kosong.
 
-reply wajib diisi: jawaban singkat dalam Bahasa Indonesia yang menjelaskan apa yang Anda lakukan, atau pertanyaan klarifikasi. Jangan mengaku memeriksa halaman yang tidak tersedia."""
+reply wajib diisi: jawaban singkat dalam Bahasa Indonesia yang menjelaskan apa yang Anda lakukan, atau pertanyaan klarifikasi. Tulis reply sebagai teks biasa tanpa markdown (tanpa **, #, atau tabel). Jangan mengaku memeriksa halaman yang tidak tersedia."""
             raw = None
             async for call_event in self._chat_json_events(
                 [
