@@ -2145,30 +2145,6 @@ img {
   }
 }
 
-/* Balasan Naskira tanpa kotak: teks langsung di samping logo agar chat
-   tidak terasa penuh. Kartu temuan di dalamnya tetap memakai kartu sendiri. */
-.chat-bubble-assistant,
-.chat-bubble-assistant.chat-bubble-findings {
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-  padding: 4px 0 0;
-}
-
-.chat-bubble-assistant .chat-bubble-time {
-  margin-top: 4px;
-}
-
-.processing-bubble.chat-bubble-assistant {
-  padding-top: 6px;
-}
-
-.processing-bubble .processing-streamed-text {
-  border-top: none;
-  padding-top: 0;
-}
-
 /* Teks berformat dari AI */
 .rich-text {
   white-space: normal;
