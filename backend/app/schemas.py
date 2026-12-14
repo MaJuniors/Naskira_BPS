@@ -91,17 +91,27 @@ def _clean_book_page(value: object) -> str:
     return text[:40]
 
 
+def _clean_section(value: object) -> str:
+    """Section names such as "BLOK 4" are extractor markers, not document parts."""
+    text = strip_layout_markers(value)
+    text = re.sub(r"\b(?:BLOK|BARIS)\s*\d+\b", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip(" -|:·")
+    return text[:120] or "Teks halaman"
+
+
 def finding_to_frontend(finding: AIFinding | dict, *, finding_id: str | None = None) -> dict:
     data = finding.model_dump() if isinstance(finding, AIFinding) else dict(finding)
     return {
         "id": finding_id or data.get("id"),
         "pdfPage": int(data.get("pdf_page") or data.get("pdfPage") or 1),
         "bookPage": _clean_book_page(data.get("book_page") or data.get("bookPage")),
-        "section": str(data.get("section") or "Bagian publikasi"),
+        "section": _clean_section(data.get("section")),
         "severity": str(data.get("severity") or "minor"),
         "evidence": _clean_evidence_field(data.get("evidence")),
-        "issue": _clean_ai_field(data.get("issue"), "Temuan"),
-        "suggestion": _clean_ai_field(data.get("suggestion"), "Saran perbaikan"),
+        "issue": _clean_ai_field(strip_layout_markers(data.get("issue")), "Temuan"),
+        "suggestion": _clean_ai_field(
+            strip_layout_markers(data.get("suggestion")), "Saran perbaikan"
+        ),
         "guideRef": _clean_ai_field(
             data.get("guide_ref") or data.get("guideRef"), "Referensi"
         ),
@@ -126,11 +136,13 @@ def finding_to_internal(finding: dict) -> dict:
         "book_page": _clean_book_page(
             finding.get("book_page") or finding.get("bookPage")
         ),
-        "section": str(finding.get("section") or "Bagian publikasi"),
+        "section": _clean_section(finding.get("section")),
         "severity": str(finding.get("severity") or "minor"),
         "evidence": _clean_evidence_field(finding.get("evidence")),
-        "issue": _clean_ai_field(finding.get("issue"), "Temuan"),
-        "suggestion": _clean_ai_field(finding.get("suggestion"), "Saran perbaikan"),
+        "issue": _clean_ai_field(strip_layout_markers(finding.get("issue")), "Temuan"),
+        "suggestion": _clean_ai_field(
+            strip_layout_markers(finding.get("suggestion")), "Saran perbaikan"
+        ),
         "guide_ref": str(
             _clean_ai_field(
                 finding.get("guide_ref")

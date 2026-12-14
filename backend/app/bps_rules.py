@@ -16,7 +16,7 @@ BPS_RULE_DIGEST = f"""DAFTAR PERIKSA BPS (ringkasan {PEDOMAN_NAME}; nomor = hala
 A. Judul tabel/gambar
  - Capitalize Each Word, kecuali kata tugas (di, ke, dari, dan, yang, untuk, pada, dengan, menurut, terhadap, antara). (PDF 105 e)
  - Satuan dalam kurung huruf kecil, mis. (persen), (rupiah), (juta ton). (PDF 106 g)
- - Rentang waktu memakai en dash (–) tanpa spasi; dua tahun memakai "dan". (PDF 74, 105 f)
+ - Rentang waktu memakai en dash (–) tanpa spasi, termasuk rentang bulan (Jan–Feb, Jan–Des). (PDF 74, 105 f)
  - Koma sebelum keterangan waktu; tanpa titik di akhir judul. (PDF 105 d, 106 j)
  - Tabel lanjutan cukup "Lanjutan Tabel X.Y" tanpa mengulang judul, judul kolom tetap ditampilkan. (PDF 106 k, 108 e)
  - Judul buku/bab berhuruf kapital semua harus konsisten di seluruh kata. (PDF 73)
@@ -46,4 +46,7 @@ JANGAN DILAPORKAN (sering salah sasaran):
  - Istilah yang sudah baku dalam bahasa Indonesia (data, indeks, inflasi, standar, total, tren).
  - Teks yang tampak tergabung/terpotong hanya karena hasil ekstraksi PDF.
  - Nama diri, nama lembaga, dan singkatan resmi.
+ - Rentang tahun yang memakai tanda hubung/en dash (mis. 2024–2025): itu rentang waktu dan sudah benar; jangan pernah menyarankan "2024 dan 2025".
+ - Kata yang TIDAK tertulis persis di teks halaman. Bukti harus kutipan apa adanya; jangan mengarang salah ketik (mis. "Badang") yang tidak ada di PDF.
+ - Penanda tata letak seperti "BLOK 3" atau "BARIS 2": itu label internal, bukan isi dokumen.
 """

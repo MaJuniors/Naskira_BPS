@@ -145,6 +145,22 @@ def _span_join(spans: list[dict]) -> str:
     return output.rstrip()
 
 
+def _is_doubled(token: str) -> bool:
+    return len(token) >= 4 and len(token) % 2 == 0 and token[0::2] == token[1::2]
+
+
+def collapse_doubled_glyphs(line: str) -> str:
+    """Fix faux-bold text drawn twice ("TToottaall" -> "Total").
+
+    Only applied when the line holds a doubled alphabetic word of six or more
+    letters, so real numbers such as "1100" elsewhere stay untouched.
+    """
+    tokens = line.split(" ")
+    if not any(_is_doubled(t) and t.isalpha() and len(t) >= 6 for t in tokens):
+        return line
+    return " ".join(t[0::2] if _is_doubled(t) else t for t in tokens)
+
+
 def _extract_text_blocks(page) -> list[PdfTextBlock]:
     try:
         # Tanpa TEXT_PRESERVE_IMAGES: byte gambar tidak ikut disalin ke dict,
@@ -158,7 +174,7 @@ def _extract_text_blocks(page) -> list[PdfTextBlock]:
             continue
         lines: list[str] = []
         for raw_line in raw_block.get("lines", []):
-            line = _span_join(raw_line.get("spans", []))
+            line = collapse_doubled_glyphs(_span_join(raw_line.get("spans", [])))
             if line.strip():
                 lines.append(line)
         if not lines:

@@ -27,7 +27,7 @@ REVIEWER_PATTERN = "Pola koreksi reviewer BPS (tata letak)"
 _ITALIC_FLAG = 2
 _SUPERSCRIPT_FLAG = 1
 
-_DASH_ONLY_RE = re.compile(r"^[-‐‑]$")
+_DASH_ONLY_RE = re.compile(r"^(?:[-‐‑]|-{2,4})$")
 _NUMBER_RE = re.compile(r"^[-−–]?\d{1,3}(?:\.\d{3})*(?:,\d+)?$|^[-−]?\d+(?:,\d+)?$")
 _CELL_VALUE_RE = re.compile(
     r"^(?:[-−]?\d[\d.,]*[*r]?|[-‐‑–]|~0|\.\.\.|…|NA)$"
@@ -49,7 +49,7 @@ _TITLE_LOWER_WORDS = {
     "oleh", "dalam", "terhadap", "antara", "menurut", "sebagai", "serta",
     "tentang", "bagi", "kepada", "hingga", "sampai", "sejak", "tanpa",
     "akan", "adalah", "ialah", "karena", "bahwa", "namun", "tetapi",
-    "sedangkan", "yaitu", "per", "si", "sang", "pun", "lah", "kah",
+    "sedangkan", "yaitu", "dibanding", "dibandingkan", "per", "si", "sang", "pun", "lah", "kah",
     "of", "and", "the", "by", "in", "to", "for", "on", "at",
 }
 
@@ -296,17 +296,29 @@ def _rule_table_dash(page_number: int, lines: list[Line]) -> list[dict]:
         if not _DASH_ONLY_RE.match(line.text):
             continue
         row = _row_neighbours(lines, line)
-        numeric = [other for other in row if _is_numeric_cell(other.text)]
+        numeric = [
+            other
+            for other in row
+            if _is_numeric_cell(other.text) or _DASH_ONLY_RE.match(other.text)
+        ]
         if len(numeric) < 2:
             continue
-        label = min(row, key=lambda other: other.bbox[0]).text if row else ""
+        cells = [other for other in row if not _DASH_ONLY_RE.match(other.text)]
+        leftmost = min(cells, key=lambda other: other.bbox[0]) if cells else None
+        label = leftmost.text if leftmost and leftmost.bbox[0] < line.bbox[0] else ""
+        dash = line.text
+        multi = len(dash) > 1
         findings.append(
             _finding(
                 page_number,
                 "Isi Tabel",
-                f"Sel tabel pada baris '{label}' berisi tanda hubung '-'.",
-                "Sel bernilai nol/tidak ada memakai tanda hubung (-), padahal simbol baku BPS adalah tanda pisah en dash (–).",
-                "Ganti '-' pada sel tersebut menjadi '–' (en dash).",
+                f"Sel tabel pada baris '{label}' berisi '{dash}'.",
+                (
+                    f"Sel bernilai nol/tidak ada ditulis '{dash}' (beberapa tanda hubung); simbol baku BPS hanya satu en dash (–)."
+                    if multi
+                    else "Sel bernilai nol/tidak ada memakai tanda hubung (-), padahal simbol baku BPS adalah tanda pisah en dash (–)."
+                ),
+                f"Ganti '{dash}' pada sel tersebut dengan satu en dash '–'.",
                 f"{PEDOMAN} (PDF 109, Isi Tabel butir g: Tidak ada atau nol: –)",
                 rule="table_dash",
                 bbox=line.bbox,
@@ -453,6 +465,10 @@ def _rule_foreign_italic(
                 # Skip words embedded in a longer foreign phrase that is
                 # entirely upright on purpose (e.g. proper names in caps).
                 if word.isupper() and len(word) > 3:
+                    continue
+                # Kode periode baku di kepala tabel (M-to-M, Y-on-Y, C-to-C)
+                # tidak pernah ditandai reviewer.
+                if re.fullmatch(r"[A-Za-z]-(?:to|on)-[A-Za-z]", word):
                     continue
                 seen.add(lowered)
                 findings.append(
@@ -645,6 +661,13 @@ def _rule_top_align(page_number: int, lines: list[Line]) -> list[dict]:
         group_below = [other for other in below if other.cy - line.cy <= (line.cy - first.cy) + pitch * 1.5]
         if not group_below:
             continue
+        # Only data rows: a year label beside header rows (Jan'26, thd ...)
+        # is a column heading, not a merged stub cell.
+        first_row_values = [
+            other for other in _row_neighbours(lines, first) if _is_numeric_cell(other.text)
+        ]
+        if len(first_row_values) < 2:
+            continue
         findings.append(
             _finding(
                 page_number,
@@ -736,11 +759,26 @@ def _rule_header_repeats_title(page_number: int, lines: list[Line]) -> list[dict
         title = " ".join(item.text for item in group)
         title_key = re.sub(r"[^a-z0-9]+", " ", _TITLE_START_RE.sub("", title).casefold()).strip()
         bottom = max(item.bbox[3] for item in group)
-        for other in lines:
-            if other in group or not (0 < other.bbox[1] - bottom <= 45):
+        below = [o for o in lines if o not in group and 0 < o.bbox[1] - bottom <= 45]
+        left_edge = min((o.bbox[0] for o in below), default=0.0)
+        for other in below:
+            # The stub (first) column header names the row dimension
+            # (Negara/Wilayah, Provinsi): that is expected, not a repeat.
+            if other.bbox[0] - left_edge < 15:
                 continue
             key = re.sub(r"[^a-z0-9]+", " ", other.text.casefold()).strip()
             if len(key) >= 15 and len(key.split()) >= 3 and key in title_key:
+                # Contrasting sibling columns ("Provinsi Asal Barang" vs
+                # "Provinsi Lain") are informative even if one echoes the title.
+                siblings = [
+                    o for o in _row_neighbours(below, other)
+                    if not _is_numeric_cell(o.text) and len(o.text) > 2
+                ]
+                if any(
+                    re.sub(r"[^a-z0-9]+", " ", o.text.casefold()).strip() not in title_key
+                    for o in siblings
+                ):
+                    continue
                 findings.append(
                     _finding(
                         page_number,
@@ -753,6 +791,121 @@ def _rule_header_repeats_title(page_number: int, lines: list[Line]) -> list[dict
                         bbox=other.bbox,
                     )
                 )
+    return findings
+
+
+_MONTH_ABBR = r"(?:Jan|Feb|Mar|Apr|Mei|Jun|Jul|Agu|Agt|Ags|Sep|Okt|Nov|Des)[a-z]*"
+_MONTH_RANGE_HYPHEN_RE = re.compile(
+    rf"\b({_MONTH_ABBR})(\s?[-‐‑]\s?)({_MONTH_ABBR})\b(?:\s?[’']?\d{{2,4}})?"
+)
+_ACRONYMS = {
+    "Fob": "FOB",
+    "Cif": "CIF",
+    "Ihk": "IHK",
+    "Ihp": "IHP",
+    "Pdb": "PDB",
+    "Pdrb": "PDRB",
+    "Ntp": "NTP",
+    "Brs": "BRS",
+    "Bbm": "BBM",
+    "Lbdse": "LBDSE",
+    "Ksa": "KSA",
+    "Hs": "HS",
+}
+_ACRONYM_RE = re.compile(r"\b(" + "|".join(_ACRONYMS) + r")\b")
+_CURRENCY_TYPO_RE = re.compile(r"(?<![A-Za-z])U\$\s?\d")
+
+
+def _rule_month_range(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    for line in lines:
+        for match in _MONTH_RANGE_HYPHEN_RE.finditer(line.text):
+            first, _sep, second = match.group(1), match.group(2), match.group(3)
+            if first.casefold() == second.casefold():
+                continue
+            findings.append(
+                _finding(
+                    page_number,
+                    "Rentang Waktu",
+                    f"Tertulis '{match.group(0).strip()}'.",
+                    "Rentang bulan ditulis dengan tanda hubung (-); rentang waktu memakai en dash (–).",
+                    f"Ubah '{first}{_sep}{second}' menjadi '{first}–{second}'.",
+                    f"{PEDOMAN} (PDF 74 dan 105 f, rentang memakai en dash)",
+                    rule="month_range",
+                    bbox=line.bbox,
+                )
+            )
+    return findings
+
+
+def _rule_acronym_case(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    seen: set[str] = set()
+    for line in lines:
+        for match in _ACRONYM_RE.finditer(line.text):
+            word = match.group(1)
+            if word in seen:
+                continue
+            seen.add(word)
+            findings.append(
+                _finding(
+                    page_number,
+                    "Singkatan",
+                    f"Tertulis '{line.text.strip()[:80]}'.",
+                    f"Singkatan '{word}' ditulis huruf kecil sebagian; singkatan resmi ditulis kapital semua.",
+                    f"Ubah '{word}' menjadi '{_ACRONYMS[word]}'.",
+                    f"{REVIEWER_PATTERN}; EYD: singkatan resmi ditulis kapital",
+                    rule="acronym_case",
+                    bbox=line.bbox,
+                )
+            )
+    return findings
+
+
+def _rule_currency_typo(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    for line in lines:
+        match = _CURRENCY_TYPO_RE.search(line.text)
+        if not match:
+            continue
+        start = match.start()
+        snippet = line.text[start : start + 20].split(" ")
+        quote = " ".join(snippet[:2]).strip()
+        findings.append(
+            _finding(
+                page_number,
+                "Satuan",
+                f"Tertulis '{quote}'.",
+                "Simbol mata uang dolar Amerika salah tulis 'U$'.",
+                f"Ubah '{quote}' menjadi '{quote.replace('U$', 'US$', 1)}'.",
+                f"{REVIEWER_PATTERN}; simbol mata uang US$",
+                rule="currency_typo",
+                bbox=line.bbox,
+            )
+        )
+    return findings
+
+
+def _rule_stray_dot(page_number: int, lines: list[Line]) -> list[dict]:
+    findings = []
+    for line in lines:
+        if line.text not in {".", ","}:
+            continue
+        row = _row_neighbours(lines, line, tolerance=1.0)
+        if row:
+            continue
+        findings.append(
+            _finding(
+                page_number,
+                "Tata Letak",
+                f"Ada tanda '{line.text}' berdiri sendiri di luar teks/tabel.",
+                "Tanda baca tunggal tanpa kalimat terlihat sebagai sisa ketikan.",
+                f"Hapus tanda '{line.text}' tersebut.",
+                f"{REVIEWER_PATTERN}; kerapian tata letak",
+                rule="stray_dot",
+                bbox=line.bbox,
+            )
+        )
     return findings
 
 
@@ -790,6 +943,10 @@ def detect_style_findings(
                 _rule_top_align(page_number, lines),
                 _rule_title_spacing(page_number, page, lines, context),
                 _rule_header_repeats_title(page_number, lines),
+                _rule_month_range(page_number, lines),
+                _rule_acronym_case(page_number, lines),
+                _rule_currency_typo(page_number, lines),
+                _rule_stray_dot(page_number, lines),
             ):
                 findings.extend(rule_findings)
     finally:
@@ -802,7 +959,7 @@ def _merge_repeated(findings: list[dict]) -> list[dict]:
     merged: list[dict] = []
     grouped: dict[tuple[int, str], list[dict]] = {}
     for finding in findings:
-        if finding["_rule"] in {"table_dash", "mark_spacing", "top_align_values"}:
+        if finding["_rule"] in {"table_dash", "mark_spacing", "top_align_values", "month_range"}:
             grouped.setdefault((finding["pdf_page"], finding["_rule"]), []).append(finding)
         else:
             merged.append(finding)

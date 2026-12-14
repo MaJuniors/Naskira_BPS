@@ -412,6 +412,10 @@ def _high_confidence_text_rules(batch) -> list[dict]:
                 first, before, separator, after, second = match.groups()
                 difference = int(second) - int(first)
                 original = match.group(0)
+                # Rentang tahun dengan tanda hubung/en dash sudah benar
+                # (keputusan reviewer); "dan" tidak disarankan otomatis.
+                if difference == 1:
+                    continue
                 if difference == 1:
                     corrected = f"{first} dan {second}"
                     append(
@@ -664,6 +668,69 @@ def _looks_visual(value: str) -> bool:
     return any(marker in lowered for marker in _VISUAL_WORDS)
 
 
+_EVIDENCE_PREFIX_RE = re.compile(
+    r"^\s*(?:tertulis|teks|kutipan|bukti|pada\s+teks|dalam\s+teks)\s*[:\-]?\s*",
+    flags=re.IGNORECASE,
+)
+_SUGGESTION_SOURCE_RE = re.compile(
+    r"(?:ubah|ganti|perbaiki|koreksi|tulis\s+ulang)\s+['\"“‘]([^'\"”’]{2,120})['\"”’]\s+"
+    r"(?:menjadi|dengan|jadi)",
+    flags=re.IGNORECASE,
+)
+
+
+_DESCRIPTIVE_WORDS = {
+    "judul", "subjudul", "tabel", "gambar", "grafik", "kata", "frasa", "kalimat",
+    "paragraf", "baris", "kolom", "sel", "halaman", "bagian", "teks", "tertulis",
+    "ditulis", "memuat", "terdapat", "menggunakan", "memakai", "pada", "dalam",
+    "dengan", "yang", "dan", "atau", "di", "ke", "dari", "untuk", "sebagai", "tanpa",
+    "spasi", "tanda", "hubung", "pisah", "titik", "koma", "huruf", "kapital", "kecil",
+    "miring", "tebal", "catatan", "sumber", "angka", "nilai", "satuan", "istilah",
+    "nomor", "bab", "subbab", "narasi", "stub", "isi", "awal", "akhir", "atas",
+    "bawah", "kiri", "kanan", "tengah", "pertama", "kedua", "ketiga", "setelah",
+    "sebelum", "antara", "kutipan", "bukti", "lalu", "serta", "juga", "masih",
+    "belum", "sudah", "tidak", "ada", "ini", "itu", "tersebut", "berbeda", "sama",
+}
+
+
+def _evidence_is_verbatim(finding: dict, page_text: str, batch_text: str = "") -> bool:
+    """Kolom "Tertulis" harus benar-benar berasal dari halaman PDF.
+
+    Model kecil kadang menulis bukti yang tidak ada di dokumen (mis.
+    "Badang Pusat Statistik" padahal PDF menulis "Badan Pusat Statistik").
+    Kutipan dibandingkan tanpa spasi/tanda baca; bukti tanpa tanda kutip
+    hanya boleh berisi kata dari halaman atau kata deskriptif umum.
+    """
+    page_source = _canonical_value(page_text)
+    if not page_source:
+        return False
+    batch_source = _canonical_value(batch_text) or page_source
+    evidence = str(finding.get("evidence") or "")
+    quoted = [item for item in _quoted_values(evidence) if len(_canonical_value(item)) >= 2]
+    if quoted:
+        canon = [_canonical_value(item) for item in quoted]
+        if not all(item in batch_source for item in canon):
+            return False
+        if not any(item in page_source for item in canon):
+            return False
+    else:
+        body = _EVIDENCE_PREFIX_RE.sub("", evidence).strip().rstrip(".")
+        if not body:
+            return False
+        if _canonical_value(body) not in page_source:
+            page_words = set(re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKC", page_text).casefold()))
+            for word in re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKC", body).casefold()):
+                if len(word) < 3 or word in _DESCRIPTIVE_WORDS or word in page_words:
+                    continue
+                return False
+    # Bentuk "salah" pada saran ("Ubah 'X' menjadi 'Y'") juga harus ada.
+    for wrong in _SUGGESTION_SOURCE_RE.findall(str(finding.get("suggestion") or "")):
+        canonical = _canonical_value(wrong)
+        if canonical and canonical not in batch_source:
+            return False
+    return True
+
+
 def _evidence_is_grounded(evidence: str, page_text: str, batch_text: str) -> bool:
     """Verify quoted and paraphrased evidence against the claimed source page."""
     evidence = (evidence or "").strip()
@@ -844,7 +911,9 @@ def _filter_batch_findings(
             # because the model paraphrased the visible evidence. Keep it clearly
             # labelled for a human reviewer instead.
             normalized["needs_verification"] = True
-        if not _evidence_is_grounded(normalized["evidence"], page.text, batch.text):
+        if not _evidence_is_grounded(
+            normalized["evidence"], page.text, batch.text
+        ) or not _evidence_is_verbatim(normalized, page.text, batch.text):
             # Deskripsi visual hanya boleh lolos bila gambar memang dikirim ke
             # model dan harus tetap ditinjau manusia.
             visual_claim = f"{normalized['evidence']} {normalized['issue']}"

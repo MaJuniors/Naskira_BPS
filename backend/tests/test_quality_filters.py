@@ -256,8 +256,17 @@ class QualityFilterTests(unittest.TestCase):
         )
         generated = _high_confidence_text_rules(batch)
         corrections = "\n".join(item["suggestion"] for item in generated)
-        self.assertIn("2024 dan 2025", corrections)
+        # Rentang tahun di narasi ("2024-2025") sudah benar: tidak ditandai.
+        self.assertNotIn("2024 dan 2025", corrections)
         self.assertIn("2021–2025", corrections)
+        title = PdfBatch(
+            start_page=9,
+            end_page=9,
+            pages=[PdfPage(9, "Tabel 2.1 Produksi Jagung, 2024-2025")],
+            text="HALAMAN PDF 9 Tabel 2.1 Produksi Jagung, 2024-2025",
+        )
+        title_fix = "\n".join(i["suggestion"] for i in _high_confidence_text_rules(title))
+        self.assertNotIn("2024 dan 2025", title_fix)
         self.assertIn("ISSN 1234-5678", corrections)
         self.assertIn("Rata-Rata", corrections)
         self.assertIn("non-KUD", corrections)

@@ -29,6 +29,13 @@ def _make_pdf(path: Path) -> None:
     page.insert_text((40, 160), "Catatan: *Angka sementara", fontsize=7)
     page.insert_text((40, 200), "Inflasi ini cenderung persistent, dan bersifat umum.", fontsize=10)
     page.insert_text((40, 230), "Inflasi turun ~0% pada bulan ini.", fontsize=10)
+    page.insert_text((40, 260), "Jan-Feb", fontsize=8)
+    page.insert_text((120, 260), "---", fontsize=8)
+    page.insert_text((200, 260), "---", fontsize=8)
+    page.insert_text((260, 260), "5.162,7", fontsize=8)
+    page.insert_text((40, 290), "CIF = Fob + Insurance + Freight.", fontsize=10)
+    page.insert_text((40, 310), "Nilai ekspor U$4,04 miliar pada periode 2024-2025.", fontsize=10)
+    page.insert_text((30, 340), ".", fontsize=10)
     document.save(path)
     document.close()
 
@@ -47,6 +54,19 @@ class StyleRuleTests(unittest.TestCase):
 
     def test_table_hyphen_cell_must_be_en_dash(self):
         self.assertIn("table_dash", self.rules)
+
+    def test_new_reviewer_patterns_from_export_import_chapters(self):
+        by_rule = {item["_rule"]: item for item in self.findings}
+        self.assertIn("month_range", by_rule)
+        self.assertIn("Jan–Feb", by_rule["month_range"]["suggestion"])
+        dash = next(i for i in self.findings if i["_rule"] == "table_dash")
+        self.assertIn("sel/baris", dash["issue"])
+        self.assertIn("'2026'", dash["evidence"])
+        self.assertIn("FOB", by_rule["acronym_case"]["suggestion"])
+        self.assertIn("US$4,04", by_rule["currency_typo"]["suggestion"])
+        self.assertIn("stray_dot", by_rule)
+        # Rentang tahun 2024-2025 bukan bulan: tidak ditandai sebagai month_range.
+        self.assertFalse(any("2024" in i["evidence"] for i in self.findings if i["_rule"] == "month_range"))
 
     def test_revision_mark_separated_from_number(self):
         mark = [item for item in self.findings if item["_rule"] == "mark_spacing"]
@@ -87,6 +107,22 @@ class StyleRuleTests(unittest.TestCase):
         self.assertEqual(rejected, 0)
         self.assertEqual(len(accepted), len(self.findings))
         self.assertTrue(all("Pedoman" in item["guide_ref"] or "reviewer" in item["guide_ref"] for item in accepted))
+
+
+class DoubledGlyphTests(unittest.TestCase):
+    def test_faux_bold_text_is_collapsed_but_numbers_alone_are_not(self):
+        from backend.app.pdf_service import collapse_doubled_glyphs
+
+        self.assertEqual(collapse_doubled_glyphs("TToottaall 1100 13.427,6"), "Total 10 13.427,6")
+        self.assertEqual(collapse_doubled_glyphs("Total 1100 2200"), "Total 1100 2200")
+
+
+class SchemaSectionTests(unittest.TestCase):
+    def test_layout_block_label_never_reaches_the_user(self):
+        from backend.app.schemas import _clean_section
+
+        self.assertEqual(_clean_section("BLOK 4"), "Teks halaman")
+        self.assertEqual(_clean_section("[BLOK 2 | x=1] Tabel 2"), "Tabel 2")
 
 
 if __name__ == "__main__":
