@@ -59,5 +59,41 @@ class StyleRuleFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("DAFTAR PERIKSA BPS", provider.prompts[0])
 
 
+class AlwaysFailingProvider:
+    """Simulates Groq rate limits/timeouts on every call."""
+
+    model = "test-model"
+
+    def chat_json(self, *_args, **_kwargs):
+        from backend.app.ollama_provider import OllamaError
+
+        raise OllamaError("429 Too Many Requests")
+
+    def cancel(self, _request_id):
+        return True
+
+
+class RuleFindingsSurviveAIFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rule_findings_saved_even_when_every_ai_call_fails(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        database = Database(root / "test.sqlite3")
+        database.initialize()
+        chat = database.create_chat("Uji gagal AI", model="test-model")
+        pdf_path = root / "contoh.pdf"
+        _make_pdf(pdf_path)
+        record = database.add_uploaded_file(
+            chat["id"], "contoh.pdf", pdf_path, pdf_path.stat().st_size, "abc"
+        )
+        service = AnalysisService(database, AlwaysFailingProvider(), settings())
+        events = []
+        async for payload in service.analyze_pdf(chat["id"], "Periksa", record, pdf_path):
+            events.append(json.loads(payload.decode("utf-8")))
+        saved = database.get_chat(chat["id"])["activeFindings"]
+        self.assertTrue(any("en dash" in item["issue"] for item in saved))
+        self.assertFalse(any(event["type"] == "error" for event in events), events[-1])
+
+
 if __name__ == "__main__":
     unittest.main()

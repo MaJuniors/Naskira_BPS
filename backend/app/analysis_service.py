@@ -1416,6 +1416,37 @@ class AnalysisService:
             if temporary:
                 path.unlink(missing_ok=True)
 
+    def _deterministic_findings(
+        self, path: Path, batches: list, style_context: StyleContext | None
+    ) -> list[dict]:
+        findings: list[dict] = []
+        house_fonts = set(getattr(self.settings, "house_fonts", set()) or set())
+        for batch in batches:
+            proposed = list(_high_confidence_text_rules(batch))
+            if style_context is not None:
+                try:
+                    proposed.extend(
+                        detect_style_findings(
+                            path,
+                            [page.number for page in batch.pages],
+                            style_context,
+                            house_fonts,
+                        )
+                    )
+                except Exception as exc:
+                    print(f"[naskira] aturan tata letak gagal: {type(exc).__name__}: {exc}"[:300])
+            kept, _rejected = _filter_batch_findings(
+                proposed, batch, used_images=set(), has_references=False
+            )
+            for finding in kept:
+                if not finding.get("_verified_rule"):
+                    continue
+                cleaned = dict(finding)
+                for key in ("_verified_rule", "_rule", "_bbox", "_bboxes"):
+                    cleaned.pop(key, None)
+                findings.append(cleaned)
+        return _dedupe_findings(findings)
+
     def _visual_check_available(self) -> bool:
         return (
             bool(getattr(self.settings, "visual_check_enabled", False))
@@ -1701,6 +1732,31 @@ class AnalysisService:
                     visual_task = asyncio.create_task(
                         asyncio.to_thread(self._run_visual_check, path, visual_pages, page_texts)
                     )
+            # Aturan pasti (tata letak, simbol, judul, top align, dll.) tidak
+            # bergantung pada AI. Hitung dan simpan untuk SEMUA halaman lebih
+            # dulu, supaya tetap muncul walau panggilan Groq gagal, kena batas
+            # kuota, atau waktu server habis di tengah dokumen.
+            rule_only = await asyncio.to_thread(
+                self._deterministic_findings, path, batches, style_context
+            )
+            if rule_only:
+                saved_before = len(
+                    (self.database.get_chat(chat_id) or {}).get("activeFindings") or []
+                )
+                current_frontend = self.database.merge_findings(chat_id, rule_only)
+                all_findings = [finding_to_internal(item) for item in current_frontend]
+                yield ndjson(
+                    {
+                        "type": "finding_batch",
+                        "count": len(current_frontend),
+                        "newCount": max(0, len(current_frontend) - saved_before),
+                        "rejectedCount": 0,
+                        "totalRejected": 0,
+                        "findings": current_frontend,
+                        "batch": 0,
+                        "batchTotal": len(batches),
+                    }
+                )
             failed_page_numbers: set[int] = set()
             completed_batches = 0
             stopped_by_time_limit = False
@@ -2025,20 +2081,8 @@ class AnalysisService:
                     # Aturan tipografi yang bentuk salah/benarnya dapat diverifikasi
                     # langsung dari karakter PDF tidak memerlukan panggilan model
                     # tambahan. Hasilnya tetap melewati filter bukti yang sama.
-                    proposed_findings.extend(_high_confidence_text_rules(batch))
-                    if style_context is not None:
-                        try:
-                            proposed_findings.extend(
-                                await asyncio.to_thread(
-                                    detect_style_findings,
-                                    path,
-                                    [page.number for page in batch.pages],
-                                    style_context,
-                                    set(getattr(self.settings, "house_fonts", set()) or set()),
-                                )
-                            )
-                        except Exception:
-                            pass
+                    # Temuan aturan pasti sudah disimpan sebelum loop AI (lihat
+                    # _deterministic_findings), jadi tidak hilang bila Groq gagal.
                     batch_page_numbers = {page.number for page in batch.pages}
                     if visual_task is not None and batch_page_numbers & set(visual_pages):
                         try:
@@ -2322,7 +2366,7 @@ class AnalysisService:
                     )
                     break
 
-            if completed_batches == 0 and failed_batches:
+            if completed_batches == 0 and failed_batches and not rule_only:
                 first_failure = failed_batches[0]
                 raise OllamaError(
                     "Semua kelompok gagal diproses oleh Groq. "

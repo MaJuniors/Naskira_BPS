@@ -667,8 +667,18 @@ def _rule_top_align(page_number: int, lines: list[Line]) -> list[dict]:
         above = [other for other in column if other.cy < line.cy - 3]
         below = [other for other in column if other.cy > line.cy + 3]
         same = [other for other in column if abs(other.cy - line.cy) <= 3]
-        if same or not above or not below:
+        if not above or not below:
             continue
+        if same:
+            # Label sejajar dengan sebuah baris: masih salah bila baris itu
+            # bukan baris pertama kelompoknya (mis. '2026*' di tengah
+            # Januari–Mei). Baris tepat di atasnya harus berjarak normal.
+            nearest_above = max(above, key=lambda other: other.cy)
+            row_pitch = statistics.median(
+                sorted(b.cy - a.cy for a, b in zip(sorted(column, key=lambda o: o.cy), sorted(column, key=lambda o: o.cy)[1:]))
+            ) if len(column) > 1 else line.height
+            if same[0].cy - nearest_above.cy > row_pitch * 1.5:
+                continue
         # Walk upward through the evenly spaced column to the group's first row.
         above.sort(key=lambda other: other.cy, reverse=True)
         pitches = sorted(
@@ -1593,6 +1603,15 @@ def _merge_repeated(findings: list[dict]) -> list[dict]:
         first = dict(items[0])
         if len(items) > 1:
             first["issue"] = f"{first['issue']} Terjadi pada {len(items)} sel/baris di halaman ini."
+            labels = []
+            for item in items:
+                match = re.search(r"baris '([^']+)'", item["evidence"], re.IGNORECASE)
+                if match and match.group(1) not in labels:
+                    labels.append(match.group(1))
+            if len(labels) > 1:
+                shown = ", ".join(f"'{label[:40]}'" for label in labels[:8])
+                more = f" dan {len(labels) - 8} lainnya" if len(labels) > 8 else ""
+                first["evidence"] = f"Baris {shown}{more}."
             first["_bboxes"] = [item["_bbox"] for item in items]
         merged.append(first)
     merged.sort(key=lambda item: item["pdf_page"])
