@@ -22,15 +22,19 @@ class CloudConfigTests(unittest.TestCase):
             ):
                 os.environ.pop(name, None)
             current = Settings(
-                groq_analysis_model=config_module._groq_model("GROQ_ANALYSIS_MODEL"),
+                groq_analysis_model=config_module._groq_model(
+                    "GROQ_ANALYSIS_MODEL", config_module.DEFAULT_GROQ_ANALYSIS_MODEL
+                ),
                 groq_chat_model=config_module._groq_model("GROQ_CHAT_MODEL"),
-                groq_verifier_model=config_module._groq_model("GROQ_VERIFIER_MODEL"),
+                groq_verifier_model=config_module._groq_model(
+                    "GROQ_VERIFIER_MODEL", config_module.DEFAULT_GROQ_ANALYSIS_MODEL
+                ),
                 groq_api_key=os.getenv("GROQ_API_KEY", ""),
             )
         self.assertEqual(current.groq_base_url, "https://api.groq.com/openai/v1")
-        self.assertEqual(current.groq_analysis_model, "openai/gpt-oss-20b")
+        self.assertEqual(current.groq_analysis_model, "openai/gpt-oss-120b")
         self.assertEqual(current.groq_chat_model, "openai/gpt-oss-20b")
-        self.assertEqual(current.groq_verifier_model, "openai/gpt-oss-20b")
+        self.assertEqual(current.groq_verifier_model, "openai/gpt-oss-120b")
         self.assertEqual(current.groq_api_key, "")
 
     def test_ollama_style_model_id_is_mapped_to_groq_id(self):

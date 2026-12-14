@@ -40,9 +40,9 @@ direkomendasikan.
 
 ```env
 GROQ_API_KEY=diisi-melalui-secret-platform
-GROQ_ANALYSIS_MODEL=openai/gpt-oss-20b
+GROQ_ANALYSIS_MODEL=openai/gpt-oss-120b
 GROQ_CHAT_MODEL=openai/gpt-oss-20b
-GROQ_VERIFIER_MODEL=openai/gpt-oss-20b
+GROQ_VERIFIER_MODEL=openai/gpt-oss-120b
 DATABASE_URL=postgresql://user:password@host:5432/database
 MAX_FILE_MB=50
 MAX_ANALYSIS_MINUTES=20
