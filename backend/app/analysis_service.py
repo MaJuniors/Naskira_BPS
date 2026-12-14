@@ -56,6 +56,10 @@ class AnalysisCancelled(RuntimeError):
     pass
 
 
+class AnalysisTimeBudget(RuntimeError):
+    """The request is about to hit the hosting time limit (e.g. Vercel)."""
+
+
 def ndjson(event: dict) -> bytes:
     return (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
 
@@ -94,6 +98,10 @@ _ACTION_MARKERS = re.compile(
     r"\b(hapus|hapuskan|buang|hilangkan|keluarkan|gabung|gabungkan|finalisasi|finalkan|"
     r"filter|tampilkan hanya|sisakan|ubah|ubahlah|edit|perbarui|koreksi|ganti|revisi|"
     r"terima temuan|tolak temuan|delete|remove)\b",
+    flags=re.IGNORECASE,
+)
+_CONTINUE_RE = re.compile(
+    r"^\s*lanjut(?:kan)?\b|\blanjutkan\s+(?:pemeriksaan|pengecekan|screening)\b",
     flags=re.IGNORECASE,
 )
 _DOCUMENT_RECHECK_RE = re.compile(
@@ -1091,6 +1099,14 @@ class AnalysisService:
         self.settings = settings
         self._cancel_events: dict[str, tuple[threading.Event, str]] = {}
         self._cancel_lock = threading.Lock()
+        # request_id -> time.monotonic() deadline for the whole HTTP request.
+        self._deadlines: dict[str, float] = {}
+
+    def _remaining_seconds(self, request_id: str | None) -> float | None:
+        deadline = self._deadlines.get(request_id or "")
+        if deadline is None:
+            return None
+        return deadline - time.monotonic()
 
     def _begin_operation(self, chat_id: str) -> tuple[threading.Event, str]:
         event = threading.Event()
@@ -1204,7 +1220,12 @@ class AnalysisService:
         }, True
 
     async def recheck_pdf(
-        self, chat_id: str, message_text: str, chat: dict | None = None
+        self,
+        chat_id: str,
+        message_text: str,
+        chat: dict | None = None,
+        *,
+        deadline: float | None = None,
     ) -> AsyncIterator[bytes]:
         chat = chat or self.database.get_chat(chat_id)
         if not chat:
@@ -1213,6 +1234,14 @@ class AnalysisService:
         target_pages = _requested_pdf_pages(
             message_text, chat.get("activeFindings") or []
         )
+        state = chat.get("analysisState") or {}
+        resume_from = int(state.get("resumeFromPage") or 0)
+        continuing = bool(
+            not target_pages and resume_from > 0 and _CONTINUE_RE.search(message_text or "")
+        )
+        if continuing:
+            total_pages = int(state.get("totalPages") or 0) or resume_from
+            target_pages = set(range(resume_from, total_pages + 1))
         try:
             async for payload in self.analyze_pdf(
                 chat_id,
@@ -1222,6 +1251,8 @@ class AnalysisService:
                 append_existing=True,
                 target_pages=target_pages or None,
                 rescreen=True,
+                deadline=deadline,
+                continuing=continuing,
             ):
                 yield payload
         finally:
@@ -1267,6 +1298,12 @@ class AnalysisService:
                     break
                 if cancel_event is not None and cancel_event.is_set():
                     self.provider.cancel(request_id or "")
+                remaining = self._remaining_seconds(request_id)
+                if remaining is not None and remaining <= 0:
+                    self.provider.cancel(request_id or "")
+                    raise AnalysisTimeBudget(
+                        "Batas waktu server hampir habis; panggilan AI dihentikan."
+                    )
                 elapsed = int(time.monotonic() - started)
                 event = {
                     "type": "progress",
@@ -1357,8 +1394,12 @@ class AnalysisService:
         append_existing: bool = False,
         target_pages: set[int] | None = None,
         rescreen: bool = False,
+        deadline: float | None = None,
+        continuing: bool = False,
     ) -> AsyncIterator[bytes]:
         cancel_event, request_id = self._begin_operation(chat_id)
+        if deadline is not None:
+            self._deadlines[request_id] = deadline
         current_chat = self.database.get_chat(chat_id) or {}
         existing_frontend = (
             list(current_chat.get("activeFindings") or []) if append_existing else []
@@ -1386,9 +1427,28 @@ class AnalysisService:
                     "detail": "Mengekstrak teks dan struktur halaman PDF",
                 }
             )
-            document = await asyncio.to_thread(
-                extract_pdf, path, self.settings.max_analysis_pages
+            extraction = asyncio.create_task(
+                asyncio.to_thread(extract_pdf, path, self.settings.max_analysis_pages)
             )
+            extraction_started = time.monotonic()
+            while not extraction.done():
+                await asyncio.wait(
+                    {extraction}, timeout=self.settings.progress_interval_seconds
+                )
+                if extraction.done():
+                    break
+                yield ndjson(
+                    {
+                        "type": "progress",
+                        "step": 0,
+                        "label": "Membaca dokumen",
+                        "detail": (
+                            "Mengekstrak teks dan struktur halaman PDF · "
+                            f"{int(time.monotonic() - extraction_started)} detik"
+                        ),
+                    }
+                )
+            document = extraction.result()
             self._raise_if_cancelled(cancel_event)
             total_document_pages = document.page_count
             self.database.update_uploaded_file_page_count(
@@ -1437,270 +1497,303 @@ class AnalysisService:
             failed_page_numbers: set[int] = set()
             completed_batches = 0
             stopped_by_time_limit = False
+            stop_batch_index = 0
             visual_pages_used = 0
             checked_page_numbers: set[int] = set()
 
             for batch_index, batch in enumerate(batches, start=1):
-                self._raise_if_cancelled(cancel_event)
-                elapsed_minutes = (time.monotonic() - analysis_started) / 60
-                if (
-                    self.settings.max_analysis_minutes > 0
-                    and completed_batches > 0
-                    and elapsed_minutes >= self.settings.max_analysis_minutes
-                ):
-                    stopped_by_time_limit = True
-                    yield ndjson(
-                        {
-                            "type": "progress",
-                            "step": 4,
-                            "label": "Menyimpan hasil parsial",
-                            "detail": (
-                                f"Batas aman {self.settings.max_analysis_minutes} menit tercapai; "
-                                "temuan yang sudah selesai tetap disimpan"
-                            ),
-                            "batch": batch_index - 1,
-                            "batchTotal": len(batches),
-                        }
-                    )
-                    break
-                yield ndjson(
-                    {
-                        "type": "progress",
-                        "step": 2 if batch_index == 1 else 3,
-                        "label": "Membandingkan dengan pedoman"
-                        if batch_index == 1
-                        else "Memeriksa bahasa dan tata letak",
-                        "detail": (
-                            f"Batch {batch_index}/{len(batches)} · halaman PDF "
-                            f"{batch.start_page}-{batch.end_page}"
-                        ),
-                        "batch": batch_index,
-                        "batchTotal": len(batches),
-                    }
-                )
-
-                # Pass 1 deliberately searches broadly before RAG. References
-                # are retrieved from the actual candidates in pass 2.
-                prompt = f"""Cari kandidat kesalahan pada cuplikan publikasi berikut.
-
-INSTRUKSI PENGGUNA:
-{message_text}
-
-DOKUMEN YANG DIPERIKSA:
-{batch.text}
-
-KONTROL KUALITAS WAJIB:
-- pdf_page hanya boleh berada pada rentang {batch.start_page}-{batch.end_page}.
-- Periksa halaman {batch.start_page} sampai {batch.end_page} secara berurutan. Selesaikan pemeriksaan satu halaman, lalu lanjut ke halaman berikutnya.
-- Pada setiap halaman, cari kesalahan urgent/major DAN minor. Jangan berhenti setelah menemukan satu kesalahan.
-- Jika satu halaman memiliki beberapa kesalahan yang berbeda, kembalikan masing-masing sebagai objek temuan terpisah. Jika tidak ada kesalahan yang dapat dibuktikan, jangan mengarang temuan untuk memenuhi halaman.
-- minor: typo/ejaan, kapitalisasi, spasi, tanda baca, format istilah asing, format angka/satuan, atau inkonsistensi kecil yang jelas.
-- major: pelanggaran struktur/metadata/pedoman yang memengaruhi mutu publikasi. urgent hanya untuk masalah yang berisiko tinggi atau wajib segera diperbaiki.
-- Bila menuduh dua bagian tidak konsisten, sebutkan dua nilai berbeda yang benar-benar terlihat.
-- Jika nilai sebelum dan sesudah sama, itu BUKAN temuan dan jangan dimasukkan.
-- Saran harus memberi bentuk yang benar atau tindakan konkret yang berbeda dari kondisi saat ini.
-- Pertahankan karakter bukti secara persis, termasuk kapitalisasi, spasi ganda, hyphen (-), en dash (–), em dash (—), dan minus (−). Jangan menormalisasikannya dalam evidence.
-- Pada tahap ini Anda mencari kandidat, bukan menetapkan aturan final. Temuan berbasis gaya yang belum pasti boleh dimasukkan dengan needs_verification=true.
-- Judul utama dan subjudul boleh memiliki gaya kapitalisasi berbeda. Jangan menyuruh keduanya diseragamkan hanya karena tampilannya berbeda.
-- Dua tahun berurutan ditulis dengan kata "dan"; rentang lebih dari dua tahun memakai en dash (–) tanpa spasi; kata ulang memakai hyphen (-); empat digit ISSN dipisahkan hyphen (-) tanpa spasi.
-- Untuk klaim format, tulis bentuk salah dan bentuk benar secara eksplisit. Keduanya harus berbeda pada karakter yang dipermasalahkan.
-- Masukkan kesalahan minor yang nyata. Bila aturan gaya/kapitalisasi tidak didukung referensi yang cocok, jangan menebak hanya karena tampilannya berbeda.
-- Jangan menyatakan masalah visual bila gambar halaman tidak dilampirkan.
-- Teks dikelompokkan dengan penanda [BLOK n]; setiap baris PDF ditulis pada baris terpisah. Jangan pernah menyambung kata/angka dari blok atau baris berbeda menjadi satu kalimat.
-- Penanda [BLOK n] hanya alat bantu internal: JANGAN menuliskannya (atau kata "blok"/koordinat) di evidence, issue, maupun suggestion. Evidence cukup berupa kutipan teks dari halaman.
-- Jika urutan baca rendah atau halaman berupa grafik/infografik, utamakan gambar. Teks hasil ekstraksi hanya petunjuk lokasi.
-- Isi evidence_source dengan text, visual, atau text_and_visual. Untuk bukti visual, isi evidence_region dengan posisi/objek yang jelas.
-
-Kembalikan hanya temuan yang memiliki bukti pada halaman PDF di atas. Maksimal {self.settings.max_findings_per_batch} temuan untuk kelompok ini; gunakan kuota tersebut untuk mencakup sebanyak mungkin halaman, bukan hanya halaman pertama.
-Urutkan hasil berdasarkan pdf_page, lalu dari tingkat paling serius ke minor.
-Tuliskan evidence, issue, dan suggestion masing-masing dalam satu kalimat ringkas agar semua temuan muat.
-Kolom evidence harus berupa kutipan atau deskripsi visual singkat yang benar-benar terlihat."""
-                user_message: dict = {"role": "user", "content": prompt}
-
-                remaining_visual_budget = max(
-                    0,
-                    int(getattr(self.settings, "visual_max_pages", 0))
-                    - visual_pages_used,
-                )
-                vision_page_numbers = list(batch.visual_page_numbers)
-                per_batch_visual = int(
-                    getattr(self.settings, "visual_pages_per_batch", 2)
-                )
-                vision_page_numbers = vision_page_numbers[
-                    : min(per_batch_visual, remaining_visual_budget)
-                ]
-                used_image_pages: set[int] = set()
-                if (
-                    self.settings.visual_analysis
-                    and not vision_disabled_after_error
-                    and vision_page_numbers
-                ):
-                    images = await asyncio.to_thread(
-                        render_pages_base64,
-                        path,
-                        vision_page_numbers,
-                        self.settings.visual_scale,
-                    )
-                    if images:
-                        user_message["images"] = images
-                        used_image_pages = set(vision_page_numbers[: len(images)])
-                        visual_pages_used += len(used_image_pages)
-                        user_message["content"] += (
-                            "\n\nGAMBAR HALAMAN DILAMPIRKAN BERURUTAN UNTUK PDF: "
-                            + ", ".join(str(value) for value in sorted(used_image_pages))
-                            + ". Cocokkan setiap klaim visual hanya dengan halaman tersebut."
-                        )
-
-                messages = [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    user_message,
-                ]
-                raw = None
                 try:
-                    try:
-                        async for call_event in self._chat_json_events(
-                            messages,
-                            AIBatchResult.model_json_schema(),
-                            step=2 if batch_index == 1 else 3,
-                            label="AI sedang memeriksa dokumen",
-                            detail=(
-                                f"Kelompok {batch_index}/{len(batches)} · halaman PDF "
-                                f"{batch.start_page}-{batch.end_page}"
-                            ),
-                            batch=batch_index,
-                            batch_total=len(batches),
-                            request_id=request_id,
-                            cancel_event=cancel_event,
-                            think=False,
-                            model=getattr(
-                                self.settings,
-                                "groq_analysis_model",
-                                self.provider.model,
-                            ),
-                        ):
-                            if call_event["type"] == "result":
-                                raw = call_event["value"]
-                            else:
-                                yield ndjson(call_event)
-                    except OllamaError:
-                        if "images" not in user_message:
-                            raise
-                        # A text-only model may reject images. Retry once without them.
-                        vision_disabled_after_error = True
-                        user_message.pop("images", None)
-                        used_image_pages.clear()
+                    self._raise_if_cancelled(cancel_event)
+                    elapsed_minutes = (time.monotonic() - analysis_started) / 60
+                    remaining = self._remaining_seconds(request_id)
+                    out_of_request_time = (
+                        remaining is not None
+                        and batch_index > 1
+                        and remaining < getattr(self.settings, "batch_reserve_seconds", 90)
+                    )
+                    if out_of_request_time or (
+                        self.settings.max_analysis_minutes > 0
+                        and completed_batches > 0
+                        and elapsed_minutes >= self.settings.max_analysis_minutes
+                    ):
+                        stopped_by_time_limit = True
+                        stop_batch_index = batch_index
                         yield ndjson(
                             {
                                 "type": "progress",
-                                "step": 3,
-                                "label": "Melanjutkan melalui teks",
-                                "detail": "Mode gambar ditolak model; pemeriksaan teks dilanjutkan",
-                                "batch": batch_index,
+                                "step": 4,
+                                "label": "Menyimpan hasil parsial",
+                                "detail": (
+                                    "Batas waktu server hampir tercapai; "
+                                    "temuan yang sudah selesai tetap disimpan"
+                                ),
+                                "batch": batch_index - 1,
                                 "batchTotal": len(batches),
                             }
                         )
-                        messages = [
-                            {"role": "system", "content": SYSTEM_PROMPT},
-                            user_message,
-                        ]
-                        async for call_event in self._chat_json_events(
-                            messages,
-                            AIBatchResult.model_json_schema(),
-                            step=3,
-                            label="AI sedang memeriksa dokumen",
-                            detail=(
-                                f"Kelompok {batch_index}/{len(batches)} · halaman PDF "
-                                f"{batch.start_page}-{batch.end_page}"
-                            ),
-                            batch=batch_index,
-                            batch_total=len(batches),
-                            request_id=request_id,
-                            cancel_event=cancel_event,
-                            think=False,
-                            model=getattr(
-                                self.settings,
-                                "groq_analysis_model",
-                                self.provider.model,
-                            ),
-                        ):
-                            if call_event["type"] == "result":
-                                raw = call_event["value"]
-                            else:
-                                yield ndjson(call_event)
-                except (OllamaError, ValidationError) as first_exc:
-                    # One compact retry is cheaper than silently losing a whole
-                    # page group. It includes every page, shortens the text, and
-                    # lowers the output budget only for the failed request.
-                    retry_text = _compact_retry_batch(batch)
-                    retry_prompt = prompt.replace(batch.text, retry_text)
-                    retry_prompt = retry_prompt.replace(
-                        f"Maksimal {self.settings.max_findings_per_batch} temuan",
-                        "Maksimal 8 temuan",
-                    )
-                    user_message = {"role": "user", "content": retry_prompt}
-                    messages = [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        user_message,
-                    ]
+                        break
                     yield ndjson(
                         {
                             "type": "progress",
-                            "step": 3,
-                            "label": "Mengulang kelompok secara ringkas",
+                            "step": 2 if batch_index == 1 else 3,
+                            "label": "Membandingkan dengan pedoman"
+                            if batch_index == 1
+                            else "Memeriksa bahasa dan tata letak",
                             "detail": (
-                                f"Halaman PDF {batch.start_page}-{batch.end_page} "
-                                "belum selesai; AI mencoba sekali lagi"
+                                f"Batch {batch_index}/{len(batches)} · halaman PDF "
+                                f"{batch.start_page}-{batch.end_page}"
                             ),
                             "batch": batch_index,
                             "batchTotal": len(batches),
                         }
                     )
-                    try:
-                        raw = None
-                        retry_predict = max(
-                            1024,
-                            min(
-                                1792,
-                                int(getattr(self.settings, "ollama_num_predict", 1792)),
-                            ),
+
+                    # Pass 1 deliberately searches broadly before RAG. References
+                    # are retrieved from the actual candidates in pass 2.
+                    prompt = f"""Cari kandidat kesalahan pada cuplikan publikasi berikut.
+
+    INSTRUKSI PENGGUNA:
+    {message_text}
+
+    DOKUMEN YANG DIPERIKSA:
+    {batch.text}
+
+    KONTROL KUALITAS WAJIB:
+    - pdf_page hanya boleh berada pada rentang {batch.start_page}-{batch.end_page}.
+    - Periksa halaman {batch.start_page} sampai {batch.end_page} secara berurutan. Selesaikan pemeriksaan satu halaman, lalu lanjut ke halaman berikutnya.
+    - Pada setiap halaman, cari kesalahan urgent/major DAN minor. Jangan berhenti setelah menemukan satu kesalahan.
+    - Jika satu halaman memiliki beberapa kesalahan yang berbeda, kembalikan masing-masing sebagai objek temuan terpisah. Jika tidak ada kesalahan yang dapat dibuktikan, jangan mengarang temuan untuk memenuhi halaman.
+    - minor: typo/ejaan, kapitalisasi, spasi, tanda baca, format istilah asing, format angka/satuan, atau inkonsistensi kecil yang jelas.
+    - major: pelanggaran struktur/metadata/pedoman yang memengaruhi mutu publikasi. urgent hanya untuk masalah yang berisiko tinggi atau wajib segera diperbaiki.
+    - Bila menuduh dua bagian tidak konsisten, sebutkan dua nilai berbeda yang benar-benar terlihat.
+    - Jika nilai sebelum dan sesudah sama, itu BUKAN temuan dan jangan dimasukkan.
+    - Saran harus memberi bentuk yang benar atau tindakan konkret yang berbeda dari kondisi saat ini.
+    - Pertahankan karakter bukti secara persis, termasuk kapitalisasi, spasi ganda, hyphen (-), en dash (–), em dash (—), dan minus (−). Jangan menormalisasikannya dalam evidence.
+    - Pada tahap ini Anda mencari kandidat, bukan menetapkan aturan final. Temuan berbasis gaya yang belum pasti boleh dimasukkan dengan needs_verification=true.
+    - Judul utama dan subjudul boleh memiliki gaya kapitalisasi berbeda. Jangan menyuruh keduanya diseragamkan hanya karena tampilannya berbeda.
+    - Dua tahun berurutan ditulis dengan kata "dan"; rentang lebih dari dua tahun memakai en dash (–) tanpa spasi; kata ulang memakai hyphen (-); empat digit ISSN dipisahkan hyphen (-) tanpa spasi.
+    - Untuk klaim format, tulis bentuk salah dan bentuk benar secara eksplisit. Keduanya harus berbeda pada karakter yang dipermasalahkan.
+    - Masukkan kesalahan minor yang nyata. Bila aturan gaya/kapitalisasi tidak didukung referensi yang cocok, jangan menebak hanya karena tampilannya berbeda.
+    - Jangan menyatakan masalah visual bila gambar halaman tidak dilampirkan.
+    - Teks dikelompokkan dengan penanda [BLOK n]; setiap baris PDF ditulis pada baris terpisah. Jangan pernah menyambung kata/angka dari blok atau baris berbeda menjadi satu kalimat.
+    - Penanda [BLOK n] hanya alat bantu internal: JANGAN menuliskannya (atau kata "blok"/koordinat) di evidence, issue, maupun suggestion. Evidence cukup berupa kutipan teks dari halaman.
+    - Jika urutan baca rendah atau halaman berupa grafik/infografik, utamakan gambar. Teks hasil ekstraksi hanya petunjuk lokasi.
+    - Isi evidence_source dengan text, visual, atau text_and_visual. Untuk bukti visual, isi evidence_region dengan posisi/objek yang jelas.
+
+    Kembalikan hanya temuan yang memiliki bukti pada halaman PDF di atas. Maksimal {self.settings.max_findings_per_batch} temuan untuk kelompok ini; gunakan kuota tersebut untuk mencakup sebanyak mungkin halaman, bukan hanya halaman pertama.
+    Urutkan hasil berdasarkan pdf_page, lalu dari tingkat paling serius ke minor.
+    Tuliskan evidence, issue, dan suggestion masing-masing dalam satu kalimat ringkas agar semua temuan muat.
+    Kolom evidence harus berupa kutipan atau deskripsi visual singkat yang benar-benar terlihat."""
+                    user_message: dict = {"role": "user", "content": prompt}
+
+                    remaining_visual_budget = max(
+                        0,
+                        int(getattr(self.settings, "visual_max_pages", 0))
+                        - visual_pages_used,
+                    )
+                    vision_page_numbers = list(batch.visual_page_numbers)
+                    per_batch_visual = int(
+                        getattr(self.settings, "visual_pages_per_batch", 2)
+                    )
+                    vision_page_numbers = vision_page_numbers[
+                        : min(per_batch_visual, remaining_visual_budget)
+                    ]
+                    used_image_pages: set[int] = set()
+                    if (
+                        self.settings.visual_analysis
+                        and not vision_disabled_after_error
+                        and vision_page_numbers
+                    ):
+                        images = await asyncio.to_thread(
+                            render_pages_base64,
+                            path,
+                            vision_page_numbers,
+                            self.settings.visual_scale,
                         )
-                        async for call_event in self._chat_json_events(
-                            messages,
-                            AIBatchResult.model_json_schema(),
-                            step=3,
-                            label="AI mengulang kelompok ringkas",
-                            detail=(
-                                f"Kelompok {batch_index}/{len(batches)} · halaman PDF "
-                                f"{batch.start_page}-{batch.end_page}"
-                            ),
-                            batch=batch_index,
-                            batch_total=len(batches),
-                            num_predict=retry_predict,
-                            request_id=request_id,
-                            cancel_event=cancel_event,
-                            think=False,
-                            model=getattr(
-                                self.settings,
-                                "groq_analysis_model",
-                                self.provider.model,
-                            ),
-                        ):
-                            if call_event["type"] == "result":
-                                raw = call_event["value"]
-                            else:
-                                yield ndjson(call_event)
-                        if raw is None:
-                            raise OllamaError(
-                                "Groq tidak menyelesaikan percobaan ulang."
+                        if images:
+                            user_message["images"] = images
+                            used_image_pages = set(vision_page_numbers[: len(images)])
+                            visual_pages_used += len(used_image_pages)
+                            user_message["content"] += (
+                                "\n\nGAMBAR HALAMAN DILAMPIRKAN BERURUTAN UNTUK PDF: "
+                                + ", ".join(str(value) for value in sorted(used_image_pages))
+                                + ". Cocokkan setiap klaim visual hanya dengan halaman tersebut."
                             )
-                    except (OllamaError, ValidationError) as retry_exc:
+
+                    messages = [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        user_message,
+                    ]
+                    raw = None
+                    try:
+                        try:
+                            async for call_event in self._chat_json_events(
+                                messages,
+                                AIBatchResult.model_json_schema(),
+                                step=2 if batch_index == 1 else 3,
+                                label="AI sedang memeriksa dokumen",
+                                detail=(
+                                    f"Kelompok {batch_index}/{len(batches)} · halaman PDF "
+                                    f"{batch.start_page}-{batch.end_page}"
+                                ),
+                                batch=batch_index,
+                                batch_total=len(batches),
+                                request_id=request_id,
+                                cancel_event=cancel_event,
+                                think=False,
+                                model=getattr(
+                                    self.settings,
+                                    "groq_analysis_model",
+                                    self.provider.model,
+                                ),
+                            ):
+                                if call_event["type"] == "result":
+                                    raw = call_event["value"]
+                                else:
+                                    yield ndjson(call_event)
+                        except OllamaError:
+                            if "images" not in user_message:
+                                raise
+                            # A text-only model may reject images. Retry once without them.
+                            vision_disabled_after_error = True
+                            user_message.pop("images", None)
+                            used_image_pages.clear()
+                            yield ndjson(
+                                {
+                                    "type": "progress",
+                                    "step": 3,
+                                    "label": "Melanjutkan melalui teks",
+                                    "detail": "Mode gambar ditolak model; pemeriksaan teks dilanjutkan",
+                                    "batch": batch_index,
+                                    "batchTotal": len(batches),
+                                }
+                            )
+                            messages = [
+                                {"role": "system", "content": SYSTEM_PROMPT},
+                                user_message,
+                            ]
+                            async for call_event in self._chat_json_events(
+                                messages,
+                                AIBatchResult.model_json_schema(),
+                                step=3,
+                                label="AI sedang memeriksa dokumen",
+                                detail=(
+                                    f"Kelompok {batch_index}/{len(batches)} · halaman PDF "
+                                    f"{batch.start_page}-{batch.end_page}"
+                                ),
+                                batch=batch_index,
+                                batch_total=len(batches),
+                                request_id=request_id,
+                                cancel_event=cancel_event,
+                                think=False,
+                                model=getattr(
+                                    self.settings,
+                                    "groq_analysis_model",
+                                    self.provider.model,
+                                ),
+                            ):
+                                if call_event["type"] == "result":
+                                    raw = call_event["value"]
+                                else:
+                                    yield ndjson(call_event)
+                    except (OllamaError, ValidationError) as first_exc:
+                        # One compact retry is cheaper than silently losing a whole
+                        # page group. It includes every page, shortens the text, and
+                        # lowers the output budget only for the failed request.
+                        retry_text = _compact_retry_batch(batch)
+                        retry_prompt = prompt.replace(batch.text, retry_text)
+                        retry_prompt = retry_prompt.replace(
+                            f"Maksimal {self.settings.max_findings_per_batch} temuan",
+                            "Maksimal 8 temuan",
+                        )
+                        user_message = {"role": "user", "content": retry_prompt}
+                        messages = [
+                            {"role": "system", "content": SYSTEM_PROMPT},
+                            user_message,
+                        ]
+                        yield ndjson(
+                            {
+                                "type": "progress",
+                                "step": 3,
+                                "label": "Mengulang kelompok secara ringkas",
+                                "detail": (
+                                    f"Halaman PDF {batch.start_page}-{batch.end_page} "
+                                    "belum selesai; AI mencoba sekali lagi"
+                                ),
+                                "batch": batch_index,
+                                "batchTotal": len(batches),
+                            }
+                        )
+                        try:
+                            raw = None
+                            retry_predict = max(
+                                1024,
+                                min(
+                                    1792,
+                                    int(getattr(self.settings, "ollama_num_predict", 1792)),
+                                ),
+                            )
+                            async for call_event in self._chat_json_events(
+                                messages,
+                                AIBatchResult.model_json_schema(),
+                                step=3,
+                                label="AI mengulang kelompok ringkas",
+                                detail=(
+                                    f"Kelompok {batch_index}/{len(batches)} · halaman PDF "
+                                    f"{batch.start_page}-{batch.end_page}"
+                                ),
+                                batch=batch_index,
+                                batch_total=len(batches),
+                                num_predict=retry_predict,
+                                request_id=request_id,
+                                cancel_event=cancel_event,
+                                think=False,
+                                model=getattr(
+                                    self.settings,
+                                    "groq_analysis_model",
+                                    self.provider.model,
+                                ),
+                            ):
+                                if call_event["type"] == "result":
+                                    raw = call_event["value"]
+                                else:
+                                    yield ndjson(call_event)
+                            if raw is None:
+                                raise OllamaError(
+                                    "Groq tidak menyelesaikan percobaan ulang."
+                                )
+                        except (OllamaError, ValidationError) as retry_exc:
+                            failed_batches.append(
+                                f"halaman PDF {batch.start_page}-{batch.end_page}: "
+                                f"{first_exc}; retry: {retry_exc}"
+                            )
+                            failed_page_numbers.update(
+                                page.number for page in batch.pages
+                            )
+                            yield ndjson(
+                                {
+                                    "type": "progress",
+                                    "step": 3,
+                                    "label": "Kelompok dilewati",
+                                    "detail": (
+                                        f"Halaman PDF {batch.start_page}-{batch.end_page} "
+                                        "tetap gagal setelah dicoba ulang; AI melanjutkan"
+                                    ),
+                                    "batch": batch_index,
+                                    "batchTotal": len(batches),
+                                }
+                            )
+                            continue
+
+                    if raw is None:
+                        raise OllamaError("Groq tidak menyelesaikan kelompok pemeriksaan.")
+                    try:
+                        result = AIBatchResult.model_validate(raw)
+                    except ValidationError as exc:
                         failed_batches.append(
-                            f"halaman PDF {batch.start_page}-{batch.end_page}: "
-                            f"{first_exc}; retry: {retry_exc}"
+                            f"halaman PDF {batch.start_page}-{batch.end_page}: JSON tidak valid ({exc})"
                         )
-                        failed_page_numbers.update(
-                            page.number for page in batch.pages
-                        )
+                        failed_page_numbers.update(page.number for page in batch.pages)
                         yield ndjson(
                             {
                                 "type": "progress",
@@ -1708,279 +1801,272 @@ Kolom evidence harus berupa kutipan atau deskripsi visual singkat yang benar-ben
                                 "label": "Kelompok dilewati",
                                 "detail": (
                                     f"Halaman PDF {batch.start_page}-{batch.end_page} "
-                                    "tetap gagal setelah dicoba ulang; AI melanjutkan"
+                                    "menghasilkan format tidak valid; AI melanjutkan"
                                 ),
                                 "batch": batch_index,
                                 "batchTotal": len(batches),
                             }
                         )
                         continue
-
-                if raw is None:
-                    raise OllamaError("Groq tidak menyelesaikan kelompok pemeriksaan.")
-                try:
-                    result = AIBatchResult.model_validate(raw)
-                except ValidationError as exc:
-                    failed_batches.append(
-                        f"halaman PDF {batch.start_page}-{batch.end_page}: JSON tidak valid ({exc})"
-                    )
-                    failed_page_numbers.update(page.number for page in batch.pages)
-                    yield ndjson(
-                        {
-                            "type": "progress",
-                            "step": 3,
-                            "label": "Kelompok dilewati",
-                            "detail": (
-                                f"Halaman PDF {batch.start_page}-{batch.end_page} "
-                                "menghasilkan format tidak valid; AI melanjutkan"
-                            ),
-                            "batch": batch_index,
-                            "batchTotal": len(batches),
-                        }
-                    )
-                    continue
-                proposed_findings = [
-                    item.model_dump()
-                    for item in result.findings[: self.settings.max_findings_per_batch]
-                ]
-                # Aturan tipografi yang bentuk salah/benarnya dapat diverifikasi
-                # langsung dari karakter PDF tidak memerlukan panggilan model
-                # tambahan. Hasilnya tetap melewati filter bukti yang sama.
-                proposed_findings.extend(_high_confidence_text_rules(batch))
-                preliminary_findings, rejected_count = _filter_batch_findings(
-                    proposed_findings,
-                    batch,
-                    used_images=used_image_pages,
-                    has_references=False,
-                )
-
-                references, reference_names = self._candidate_reference_context(
-                    preliminary_findings, batch.text
-                )
-                batch_findings = preliminary_findings
-                if (
-                    preliminary_findings
-                    and getattr(self.settings, "crosscheck_enabled", True)
-                ):
-                    yield ndjson(
-                        {
-                            "type": "progress",
-                            "step": 3,
-                            "label": "Cross-check kandidat",
-                            "detail": (
-                                f"RAG dan AI memvalidasi {len(preliminary_findings)} kandidat "
-                                f"pada halaman PDF {batch.start_page}-{batch.end_page}"
-                            ),
-                            "batch": batch_index,
-                            "batchTotal": len(batches),
-                        }
-                    )
-                    candidate_payload = [
-                        {key: value for key, value in item.items() if not key.startswith("_")}
-                        for item in preliminary_findings
+                    proposed_findings = [
+                        item.model_dump()
+                        for item in result.findings[: self.settings.max_findings_per_batch]
                     ]
-                    # Only the pages that have candidates are resent, which
-                    # roughly halves verifier tokens on typical batches and
-                    # matters under Groq's tokens-per-minute limit.
-                    verifier_source = batch.text_for_pages(
-                        {
-                            int(item.get("pdf_page") or 0)
-                            for item in preliminary_findings
-                        }
+                    # Aturan tipografi yang bentuk salah/benarnya dapat diverifikasi
+                    # langsung dari karakter PDF tidak memerlukan panggilan model
+                    # tambahan. Hasilnya tetap melewati filter bukti yang sama.
+                    proposed_findings.extend(_high_confidence_text_rules(batch))
+                    preliminary_findings, rejected_count = _filter_batch_findings(
+                        proposed_findings,
+                        batch,
+                        used_images=used_image_pages,
+                        has_references=False,
                     )
-                    verifier_prompt = f"""Lakukan pemeriksaan kedua atas kandidat temuan.
 
-DOKUMEN SUMBER:
-{verifier_source}
-
-KANDIDAT DARI PEMERIKSAAN PERTAMA:
-{json.dumps(candidate_payload, ensure_ascii=False)}
-
-{references}
-
-ATURAN VERIFIKASI:
-- Periksa ulang bukti pada halaman yang diklaim. Jangan membuat bukti baru.
-- Pedoman resmi bersifat normatif. Contoh reviewer hanya pola penerapan; referensi pendukung bukan aturan wajib.
-- Pertahankan kesalahan minor yang nyata. Kekurangan referensi bukan alasan menghapus typo/ejaan/spasi/tanda baca yang terbukti; tandai needs_verification bila dasar normatif belum pasti.
-- Buang kandidat bila teks sudah benar, salah dan saran sama, nilai yang dibandingkan identik, bukti tidak ada, atau klaim visual tidak didukung gambar.
-- Untuk kandidat yang dipertahankan, perbaiki issue/suggestion agar spesifik dan benar-benar berbeda.
-- guide_ref hanya boleh menyebut nama dan lokasi cuplikan RAG di atas. Jika tidak ada dasar spesifik, isi "Belum ditemukan dasar referensi yang spesifik" dan needs_verification=true.
-- Jangan menambah kandidat baru pada tahap ini.
-- Untuk klaim visual, periksa gambar halaman yang sama. Jangan mengikuti urutan teks extractor bila bertentangan dengan posisi visual.
-- Penanda [BLOK n] dan pergantian baris adalah batas keras: isi dari dua blok/baris berbeda bukan satu frasa. Jangan menuliskan penanda [BLOK n] di kolom mana pun.
-
-Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
-                    verified_raw = None
-                    try:
-                        verifier_message: dict = {
-                            "role": "user",
-                            "content": verifier_prompt,
-                        }
-                        visual_candidates = any(
-                            item.get("evidence_source") in {"visual", "text_and_visual"}
+                    references, reference_names = self._candidate_reference_context(
+                        preliminary_findings, batch.text
+                    )
+                    batch_findings = preliminary_findings
+                    if (
+                        preliminary_findings
+                        and getattr(self.settings, "crosscheck_enabled", True)
+                    ):
+                        yield ndjson(
+                            {
+                                "type": "progress",
+                                "step": 3,
+                                "label": "Cross-check kandidat",
+                                "detail": (
+                                    f"RAG dan AI memvalidasi {len(preliminary_findings)} kandidat "
+                                    f"pada halaman PDF {batch.start_page}-{batch.end_page}"
+                                ),
+                                "batch": batch_index,
+                                "batchTotal": len(batches),
+                            }
+                        )
+                        candidate_payload = [
+                            {key: value for key, value in item.items() if not key.startswith("_")}
                             for item in preliminary_findings
+                        ]
+                        # Only the pages that have candidates are resent, which
+                        # roughly halves verifier tokens on typical batches and
+                        # matters under Groq's tokens-per-minute limit.
+                        verifier_source = batch.text_for_pages(
+                            {
+                                int(item.get("pdf_page") or 0)
+                                for item in preliminary_findings
+                            }
                         )
-                        # The reasoning-oriented verifier handles text findings;
-                        # multimodal claims stay with the analysis model so the
-                        # second pass can inspect the actual page image.
-                        verifier_model = getattr(
-                            self.settings,
-                            "groq_verifier_model",
-                            getattr(
-                                self.settings,
-                                "groq_chat_model",
-                                self.provider.model,
-                            ),
-                        )
-                        if used_image_pages and visual_candidates:
-                            verifier_images = await asyncio.to_thread(
-                                render_pages_base64,
-                                path,
-                                sorted(used_image_pages),
-                                self.settings.visual_scale,
+                        verifier_prompt = f"""Lakukan pemeriksaan kedua atas kandidat temuan.
+
+    DOKUMEN SUMBER:
+    {verifier_source}
+
+    KANDIDAT DARI PEMERIKSAAN PERTAMA:
+    {json.dumps(candidate_payload, ensure_ascii=False)}
+
+    {references}
+
+    ATURAN VERIFIKASI:
+    - Periksa ulang bukti pada halaman yang diklaim. Jangan membuat bukti baru.
+    - Pedoman resmi bersifat normatif. Contoh reviewer hanya pola penerapan; referensi pendukung bukan aturan wajib.
+    - Pertahankan kesalahan minor yang nyata. Kekurangan referensi bukan alasan menghapus typo/ejaan/spasi/tanda baca yang terbukti; tandai needs_verification bila dasar normatif belum pasti.
+    - Buang kandidat bila teks sudah benar, salah dan saran sama, nilai yang dibandingkan identik, bukti tidak ada, atau klaim visual tidak didukung gambar.
+    - Untuk kandidat yang dipertahankan, perbaiki issue/suggestion agar spesifik dan benar-benar berbeda.
+    - guide_ref hanya boleh menyebut nama dan lokasi cuplikan RAG di atas. Jika tidak ada dasar spesifik, isi "Belum ditemukan dasar referensi yang spesifik" dan needs_verification=true.
+    - Jangan menambah kandidat baru pada tahap ini.
+    - Untuk klaim visual, periksa gambar halaman yang sama. Jangan mengikuti urutan teks extractor bila bertentangan dengan posisi visual.
+    - Penanda [BLOK n] dan pergantian baris adalah batas keras: isi dari dua blok/baris berbeda bukan satu frasa. Jangan menuliskan penanda [BLOK n] di kolom mana pun.
+
+    Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
+                        verified_raw = None
+                        try:
+                            verifier_message: dict = {
+                                "role": "user",
+                                "content": verifier_prompt,
+                            }
+                            visual_candidates = any(
+                                item.get("evidence_source") in {"visual", "text_and_visual"}
+                                for item in preliminary_findings
                             )
-                            if verifier_images:
-                                verifier_message["images"] = verifier_images
-                                verifier_message["content"] += (
-                                    "\n\nGAMBAR VERIFIKASI BERURUTAN UNTUK PDF: "
-                                    + ", ".join(
-                                        str(value) for value in sorted(used_image_pages)
-                                    )
-                                )
+                            # The reasoning-oriented verifier handles text findings;
+                            # multimodal claims stay with the analysis model so the
+                            # second pass can inspect the actual page image.
                             verifier_model = getattr(
                                 self.settings,
-                                "groq_analysis_model",
-                                self.provider.model,
+                                "groq_verifier_model",
+                                getattr(
+                                    self.settings,
+                                    "groq_chat_model",
+                                    self.provider.model,
+                                ),
                             )
-                        async for call_event in self._chat_json_events(
-                            [
-                                {"role": "system", "content": SYSTEM_PROMPT},
-                                verifier_message,
-                            ],
-                            AIBatchResult.model_json_schema(),
-                            step=3,
-                            label="Cross-check kandidat",
-                            detail=(
-                                f"Kelompok {batch_index}/{len(batches)} · "
-                                "memeriksa bukti dan referensi"
-                            ),
-                            batch=batch_index,
-                            batch_total=len(batches),
-                            num_predict=min(
-                                2304,
-                                int(getattr(self.settings, "ollama_num_predict", 2304)),
-                            ),
-                            request_id=request_id,
-                            cancel_event=cancel_event,
-                            think="low",
-                            model=verifier_model,
-                        ):
-                            if call_event["type"] == "result":
-                                verified_raw = call_event["value"]
+                            if used_image_pages and visual_candidates:
+                                verifier_images = await asyncio.to_thread(
+                                    render_pages_base64,
+                                    path,
+                                    sorted(used_image_pages),
+                                    self.settings.visual_scale,
+                                )
+                                if verifier_images:
+                                    verifier_message["images"] = verifier_images
+                                    verifier_message["content"] += (
+                                        "\n\nGAMBAR VERIFIKASI BERURUTAN UNTUK PDF: "
+                                        + ", ".join(
+                                            str(value) for value in sorted(used_image_pages)
+                                        )
+                                    )
+                                verifier_model = getattr(
+                                    self.settings,
+                                    "groq_analysis_model",
+                                    self.provider.model,
+                                )
+                            async for call_event in self._chat_json_events(
+                                [
+                                    {"role": "system", "content": SYSTEM_PROMPT},
+                                    verifier_message,
+                                ],
+                                AIBatchResult.model_json_schema(),
+                                step=3,
+                                label="Cross-check kandidat",
+                                detail=(
+                                    f"Kelompok {batch_index}/{len(batches)} · "
+                                    "memeriksa bukti dan referensi"
+                                ),
+                                batch=batch_index,
+                                batch_total=len(batches),
+                                num_predict=min(
+                                    2304,
+                                    int(getattr(self.settings, "ollama_num_predict", 2304)),
+                                ),
+                                request_id=request_id,
+                                cancel_event=cancel_event,
+                                think="low",
+                                model=verifier_model,
+                            ):
+                                if call_event["type"] == "result":
+                                    verified_raw = call_event["value"]
+                                else:
+                                    yield ndjson(call_event)
+                            verified_result = AIBatchResult.model_validate(verified_raw)
+                            verified_candidates = [
+                                item.model_dump()
+                                for item in verified_result.findings[
+                                    : self.settings.max_findings_per_batch
+                                ]
+                            ]
+                            if verified_candidates:
+                                batch_findings, second_rejected = _filter_batch_findings(
+                                    verified_candidates,
+                                    batch,
+                                    used_images=used_image_pages,
+                                    has_references=bool(reference_names),
+                                    reference_names=reference_names,
+                                )
+                                rejected_count += second_rejected + max(
+                                    0, len(preliminary_findings) - len(verified_candidates)
+                                )
                             else:
-                                yield ndjson(call_event)
-                        verified_result = AIBatchResult.model_validate(verified_raw)
-                        verified_candidates = [
-                            item.model_dump()
-                            for item in verified_result.findings[
-                                : self.settings.max_findings_per_batch
-                            ]
-                        ]
-                        if verified_candidates:
-                            batch_findings, second_rejected = _filter_batch_findings(
-                                verified_candidates,
-                                batch,
-                                used_images=used_image_pages,
-                                has_references=bool(reference_names),
-                                reference_names=reference_names,
-                            )
-                            rejected_count += second_rejected + max(
-                                0, len(preliminary_findings) - len(verified_candidates)
-                            )
-                        else:
-                            # A completed verifier returning an empty list has
-                            # actively rejected the model candidates. Preserve
-                            # only deterministic character-level rules; do not
-                            # resurrect false positives merely to inflate recall.
-                            batch_findings = [
-                                item
-                                for item in preliminary_findings
-                                if item.get("_verified_rule")
-                            ]
-                            rejected_count += max(
-                                0, len(preliminary_findings) - len(batch_findings)
-                            )
-                    except (OllamaError, ValidationError, TypeError):
-                        # The first pass has already passed deterministic source
-                        # checks. Preserve it as a checkpoint if pass 2 times out.
-                        batch_findings = preliminary_findings
-                        for item in batch_findings:
-                            item["needs_verification"] = True
+                                # A completed verifier returning an empty list has
+                                # actively rejected the model candidates. Preserve
+                                # only deterministic character-level rules; do not
+                                # resurrect false positives merely to inflate recall.
+                                batch_findings = [
+                                    item
+                                    for item in preliminary_findings
+                                    if item.get("_verified_rule")
+                                ]
+                                rejected_count += max(
+                                    0, len(preliminary_findings) - len(batch_findings)
+                                )
+                        except (OllamaError, ValidationError, TypeError):
+                            # The first pass has already passed deterministic source
+                            # checks. Preserve it as a checkpoint if pass 2 times out.
+                            batch_findings = preliminary_findings
+                            for item in batch_findings:
+                                item["needs_verification"] = True
 
-                crosschecked_findings: list[dict] = []
-                for finding in batch_findings:
-                    finding_query = " ".join(
-                        (
-                            finding["section"],
-                            finding["evidence"],
-                            finding["issue"],
-                            finding["suggestion"],
+                    crosschecked_findings: list[dict] = []
+                    for finding in batch_findings:
+                        finding_query = " ".join(
+                            (
+                                finding["section"],
+                                finding["evidence"],
+                                finding["issue"],
+                                finding["suggestion"],
+                            )
                         )
+                        related_chunks = self.database.search_knowledge(finding_query, limit=3)
+                        checked = _crosscheck_finding_with_references(
+                            finding, related_chunks
+                        )
+                        # Referensi adalah cross-check, bukan gerbang yang menyapu
+                        # semua temuan. Kandidat yang teksnya ada tetapi aturan
+                        # objeknya belum ditemukan tetap tampil untuk diverifikasi.
+                        if (
+                            _requires_reference_support(checked)
+                            and not checked.get("_reference_supported")
+                            and not checked.get("_verified_rule")
+                        ):
+                            checked["needs_verification"] = True
+                        checked.pop("_reference_supported", None)
+                        checked.pop("_verified_rule", None)
+                        crosschecked_findings.append(checked)
+                    batch_findings = crosschecked_findings
+                    total_rejected += rejected_count
+                    all_findings = _dedupe_findings([*all_findings, *batch_findings])
+                    completed_batches += 1
+                    checked_page_numbers.update(page.number for page in batch.pages)
+                    # Simpan checkpoint agar kelompok yang sudah selesai tidak
+                    # hilang jika kelompok selanjutnya terkena timeout.
+                    saved_count_before_batch = len(
+                        (self.database.get_chat(chat_id) or {}).get("activeFindings") or []
                     )
-                    related_chunks = self.database.search_knowledge(finding_query, limit=3)
-                    checked = _crosscheck_finding_with_references(
-                        finding, related_chunks
+                    current_frontend = self.database.merge_findings(
+                        chat_id, batch_findings
                     )
-                    # Referensi adalah cross-check, bukan gerbang yang menyapu
-                    # semua temuan. Kandidat yang teksnya ada tetapi aturan
-                    # objeknya belum ditemukan tetap tampil untuk diverifikasi.
-                    if (
-                        _requires_reference_support(checked)
-                        and not checked.get("_reference_supported")
-                        and not checked.get("_verified_rule")
-                    ):
-                        checked["needs_verification"] = True
-                    checked.pop("_reference_supported", None)
-                    checked.pop("_verified_rule", None)
-                    crosschecked_findings.append(checked)
-                batch_findings = crosschecked_findings
-                total_rejected += rejected_count
-                all_findings = _dedupe_findings([*all_findings, *batch_findings])
-                completed_batches += 1
-                checked_page_numbers.update(page.number for page in batch.pages)
-                # Simpan checkpoint agar kelompok yang sudah selesai tidak
-                # hilang jika kelompok selanjutnya terkena timeout.
-                saved_count_before_batch = len(
-                    (self.database.get_chat(chat_id) or {}).get("activeFindings") or []
-                )
-                current_frontend = self.database.merge_findings(
-                    chat_id, batch_findings
-                )
-                actual_new_count = max(
-                    0, len(current_frontend) - saved_count_before_batch
-                )
-                all_findings = [
-                    finding_to_internal(item) for item in current_frontend
-                ]
-                self.database.update_analysis_state(
-                    chat_id,
-                    status="running",
-                    total_pages=total_document_pages,
-                    checked_pages=len(checked_page_numbers),
-                    failed_pages=len(failed_page_numbers),
-                )
-                yield ndjson(
-                    {
-                        "type": "finding_batch",
-                        "count": len(current_frontend),
-                        "newCount": actual_new_count,
-                        "rejectedCount": rejected_count,
-                        "totalRejected": total_rejected,
-                        "findings": current_frontend,
-                        "batch": batch_index,
-                        "batchTotal": len(batches),
-                    }
-                )
+                    actual_new_count = max(
+                        0, len(current_frontend) - saved_count_before_batch
+                    )
+                    all_findings = [
+                        finding_to_internal(item) for item in current_frontend
+                    ]
+                    self.database.update_analysis_state(
+                        chat_id,
+                        status="running",
+                        total_pages=total_document_pages,
+                        checked_pages=len(checked_page_numbers),
+                        failed_pages=len(failed_page_numbers),
+                    )
+                    yield ndjson(
+                        {
+                            "type": "finding_batch",
+                            "count": len(current_frontend),
+                            "newCount": actual_new_count,
+                            "rejectedCount": rejected_count,
+                            "totalRejected": total_rejected,
+                            "findings": current_frontend,
+                            "batch": batch_index,
+                            "batchTotal": len(batches),
+                        }
+                    )
+                except AnalysisTimeBudget:
+                    stopped_by_time_limit = True
+                    stop_batch_index = batch_index
+                    yield ndjson(
+                        {
+                            "type": "progress",
+                            "step": 4,
+                            "label": "Menyimpan hasil parsial",
+                            "detail": (
+                                "Batas waktu server hampir tercapai; "
+                                "temuan yang sudah selesai tetap disimpan"
+                            ),
+                            "batch": batch_index - 1,
+                            "batchTotal": len(batches),
+                        }
+                    )
+                    break
 
             if completed_batches == 0 and failed_batches:
                 first_failure = failed_batches[0]
@@ -2013,11 +2099,19 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                 summary += f", {verify_count} di antaranya perlu verifikasi"
             if total_rejected:
                 summary += f"; {total_rejected} keluaran tanpa bukti/perubahan nyata otomatis disaring"
+            resume_from_page = 0
+            if stopped_by_time_limit and stop_batch_index:
+                resume_from_page = batches[stop_batch_index - 1].start_page
             if stopped_by_time_limit:
                 summary += (
                     f"; hasil parsial dari {completed_batches}/{len(batches)} kelompok "
-                    f"karena batas {self.settings.max_analysis_minutes} menit tercapai"
+                    "karena batas waktu server tercapai"
                 )
+                if resume_from_page:
+                    summary += (
+                        f". Halaman PDF {resume_from_page}-{total_document_pages} belum "
+                        "diperiksa; ketik \"lanjutkan pemeriksaan\" untuk melanjutkan"
+                    )
             if failed_batches:
                 summary += f"; {len(failed_batches)} kelompok gagal dan perlu diperiksa ulang"
             summary += "."
@@ -2045,6 +2139,13 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                 total_pages=total_document_pages,
                 checked_pages=len(checked_page_numbers),
                 failed_pages=failed_page_count,
+                # A targeted re-check of a few pages must not forget where an
+                # interrupted full run should continue.
+                resume_from_page=(
+                    resume_from_page
+                    if stopped_by_time_limit or continuing or not target_pages
+                    else None
+                ),
             )
             yield ndjson(
                 {
@@ -2082,6 +2183,16 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                     text="Pemeriksaan dibatalkan sebelum ada kelompok yang selesai.",
                 )
             yield ndjson({"type": "cancelled", "message": assistant_message})
+        except AnalysisTimeBudget:
+            saved_findings = self.database.merge_findings(chat_id, all_findings)
+            error_text = (
+                "Batas waktu server tercapai sebelum pemeriksaan selesai. "
+                f"{len(saved_findings)} temuan yang sudah selesai disimpan. "
+                "Ketik \"lanjutkan pemeriksaan\" untuk melanjutkan."
+            )
+            self.database.update_analysis_state(chat_id, status="partial")
+            self.database.add_message(chat_id, role="assistant", kind="error", text=error_text)
+            yield ndjson({"type": "error", "message": error_text})
         except (OllamaError, ValidationError, ValueError) as exc:
             error_text = str(exc)
             self.database.update_analysis_state(chat_id, status="partial")
@@ -2105,14 +2216,21 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
         finally:
             cancel_event.set()
             self.provider.cancel(request_id)
+            self._deadlines.pop(request_id, None)
             self._finish_operation(chat_id, cancel_event)
 
-    async def follow_up(self, chat_id: str, message_text: str) -> AsyncIterator[bytes]:
+    async def follow_up(
+        self, chat_id: str, message_text: str, *, deadline: float | None = None
+    ) -> AsyncIterator[bytes]:
         preloaded_chat = self.database.get_chat(chat_id)
         if not preloaded_chat:
             yield ndjson({"type": "error", "message": "Riwayat percakapan tidak ditemukan."})
             return
-        if _requires_document_recheck(message_text):
+        resume_pending = int(
+            (preloaded_chat.get("analysisState") or {}).get("resumeFromPage") or 0
+        ) > 0
+        wants_continue = resume_pending and bool(_CONTINUE_RE.search(message_text or ""))
+        if wants_continue or _requires_document_recheck(message_text):
             if not self.database.get_latest_file(chat_id):
                 assistant_message = self.database.add_message(
                     chat_id,
@@ -2126,7 +2244,7 @@ Kembalikan hanya kandidat yang lolos, dengan seluruh kolom temuan lengkap."""
                 yield ndjson({"type": "complete", "message": assistant_message})
                 return
             async for payload in self.recheck_pdf(
-                chat_id, message_text, preloaded_chat
+                chat_id, message_text, preloaded_chat, deadline=deadline
             ):
                 yield payload
             return

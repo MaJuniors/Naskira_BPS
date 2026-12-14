@@ -70,6 +70,7 @@ class PostgresDatabase(Database):
                     checked_pages INTEGER NOT NULL DEFAULT 0,
                     failed_pages INTEGER NOT NULL DEFAULT 0,
                     analysis_run_count INTEGER NOT NULL DEFAULT 0,
+                    resume_from_page INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 )
                 """,
@@ -135,6 +136,7 @@ class PostgresDatabase(Database):
                 "ALTER TABLE chats ADD COLUMN IF NOT EXISTS checked_pages INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE chats ADD COLUMN IF NOT EXISTS failed_pages INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE chats ADD COLUMN IF NOT EXISTS analysis_run_count INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE chats ADD COLUMN IF NOT EXISTS resume_from_page INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE uploaded_files ADD COLUMN IF NOT EXISTS content_blob BYTEA",
                 "ALTER TABLE findings ADD COLUMN IF NOT EXISTS fingerprint TEXT",
                 "ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_source TEXT NOT NULL DEFAULT 'text'",

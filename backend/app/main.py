@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -297,6 +298,12 @@ async def send_message(
     blob_pathname: str = Form(default=""),
     file_name: str = Form(default=""),
 ):
+    request_started = time.monotonic()
+    deadline = (
+        request_started + settings.request_budget_seconds
+        if settings.request_budget_seconds > 0
+        else None
+    )
     chat = _get_chat_or_404(chat_id)
     clean_message = (message or "").strip()
     blob_reference = (blob_pathname or "").strip()
@@ -364,7 +371,7 @@ async def send_message(
         if chat.get("title") in {"Percakapan Baru", "Chat Baru"}:
             database.update_chat(chat_id, title=_clean_title(Path(original_name).stem))
         source_generator = analysis_service.analyze_pdf(
-            chat_id, prompt, file_record, destination
+            chat_id, prompt, file_record, destination, deadline=deadline
         )
 
         async def stream_with_cleanup():
@@ -381,7 +388,9 @@ async def send_message(
         generator = stream_with_cleanup()
     else:
         database.add_message(chat_id, role="user", kind="text", text=clean_message)
-        generator = analysis_service.follow_up(chat_id, clean_message)
+        generator = analysis_service.follow_up(
+            chat_id, clean_message, deadline=deadline
+        )
 
     return StreamingResponse(
         generator,

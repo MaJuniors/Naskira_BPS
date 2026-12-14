@@ -59,6 +59,7 @@ class Database:
                     checked_pages INTEGER NOT NULL DEFAULT 0,
                     failed_pages INTEGER NOT NULL DEFAULT 0,
                     analysis_run_count INTEGER NOT NULL DEFAULT 0,
+                    resume_from_page INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -152,6 +153,7 @@ class Database:
                     "checked_pages": "INTEGER NOT NULL DEFAULT 0",
                     "failed_pages": "INTEGER NOT NULL DEFAULT 0",
                     "analysis_run_count": "INTEGER NOT NULL DEFAULT 0",
+                    "resume_from_page": "INTEGER NOT NULL DEFAULT 0",
                 },
                 "uploaded_files": {"content_blob": "BLOB"},
                 "findings": {
@@ -202,6 +204,7 @@ class Database:
         allowed = {
             "title", "status", "file_name", "model", "analysis_status",
             "total_pages", "checked_pages", "failed_pages", "analysis_run_count",
+            "resume_from_page",
         }
         selected = {key: value for key, value in fields.items() if key in allowed}
         selected["updated_at"] = utc_now()
@@ -238,6 +241,7 @@ class Database:
                     "checkedPages": row["checked_pages"],
                     "failedPages": row["failed_pages"],
                     "runCount": row["analysis_run_count"],
+                    "resumeFromPage": row["resume_from_page"],
                 },
             }
             for row in rows
@@ -288,6 +292,7 @@ class Database:
                 "checkedPages": chat["checked_pages"],
                 "failedPages": chat["failed_pages"],
                 "runCount": chat["analysis_run_count"],
+                "resumeFromPage": chat["resume_from_page"],
             },
         }
 
@@ -388,6 +393,7 @@ class Database:
         checked_pages: int | None = None,
         failed_pages: int | None = None,
         increment_run: bool = False,
+        resume_from_page: int | None = None,
     ) -> None:
         fields: dict[str, object] = {"analysis_status": status}
         if total_pages is not None:
@@ -396,6 +402,8 @@ class Database:
             fields["checked_pages"] = max(0, int(checked_pages))
         if failed_pages is not None:
             fields["failed_pages"] = max(0, int(failed_pages))
+        if resume_from_page is not None:
+            fields["resume_from_page"] = max(0, int(resume_from_page))
         if increment_run:
             chat = self.get_chat(chat_id)
             current = (chat or {}).get("analysisState", {}).get("runCount", 0)

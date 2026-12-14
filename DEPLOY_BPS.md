@@ -46,8 +46,15 @@ GROQ_VERIFIER_MODEL=openai/gpt-oss-20b
 DATABASE_URL=postgresql://user:password@host:5432/database
 MAX_FILE_MB=50
 MAX_ANALYSIS_MINUTES=20
+REQUEST_BUDGET_SECONDS=0
 CORS_ORIGINS=
 ```
+
+`REQUEST_BUDGET_SECONDS=0` berarti satu permintaan boleh berjalan sampai
+analisis selesai. Isi angka (detik) bila reverse proxy/ingress memutus koneksi
+lebih cepat, misalnya 30 detik di bawah timeout proxy. PDF besar yang terhenti
+karena batas ini menyimpan temuan parsial, lalu dapat dilanjutkan dengan pesan
+"lanjutkan pemeriksaan".
 
 Jika frontend dan backend berada pada domain yang sama, `CORS_ORIGINS` boleh
 kosong. Jangan menaruh secret pada source, Git, frontend, atau container image.

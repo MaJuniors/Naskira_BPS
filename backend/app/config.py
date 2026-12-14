@@ -129,6 +129,16 @@ class Settings:
         0, int(os.getenv("MAX_ANALYSIS_MINUTES", "4" if IS_VERCEL else "20"))
     )
     max_analysis_pages: int = max(0, int(os.getenv("MAX_ANALYSIS_PAGES", "0")))
+    # Whole-request budget. Vercel kills the function at maxDuration (300 s in
+    # vercel.json) without any message, so analysis stops itself before that,
+    # saves partial findings and tells the user how to continue. 0 = no limit.
+    request_budget_seconds: int = max(
+        0, int(os.getenv("REQUEST_BUDGET_SECONDS", "270" if IS_VERCEL else "0"))
+    )
+    # Do not start another page group with less time than this left.
+    batch_reserve_seconds: int = max(
+        0, int(os.getenv("BATCH_RESERVE_SECONDS", "100"))
+    )
 
     # Visual pages are selected by layout complexity rather than only by page
     # number. Limits below cap cost per batch/document.

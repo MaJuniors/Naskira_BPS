@@ -145,6 +145,14 @@ export async function sendMessage(
     if (done) break;
   }
   if (buffer.trim()) await consumeLine(buffer);
+  if (!finalEvent || !["complete", "cancelled"].includes(finalEvent.type)) {
+    // The connection closed without a final answer, e.g. the hosting time
+    // limit stopped the server. Never end silently.
+    throw new Error(
+      "Koneksi ke server terputus sebelum proses selesai (kemungkinan batas waktu server). " +
+        "Muat ulang percakapan; bila hasil belum lengkap, ketik \"lanjutkan pemeriksaan\"."
+    );
+  }
   return finalEvent;
 }
 
