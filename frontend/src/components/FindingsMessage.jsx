@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
+  BookOpenText,
   Check,
   CheckCheck,
   Copy,
@@ -18,6 +19,11 @@ function displayBookPage(value) {
   return text && text !== "-" && !/^tidak tercantum/i.test(text) ? text : "";
 }
 
+function displayGuideRef(value) {
+  const text = String(value ?? "").trim();
+  return text && !/^belum ditemukan/i.test(text) ? text : "";
+}
+
 function findingToText(finding, index) {
   const bookPage = displayBookPage(finding.bookPage);
   return [
@@ -27,6 +33,7 @@ function findingToText(finding, index) {
     finding.evidence ? `   Bukti: ${finding.evidence}` : null,
     `   Temuan: ${finding.issue}`,
     `   Saran perbaikan: ${finding.suggestion}`,
+    displayGuideRef(finding.guideRef) ? `   Acuan: ${displayGuideRef(finding.guideRef)}` : null,
     finding.needsVerification ? "   Status: Perlu verifikasi" : null,
   ]
     .filter(Boolean)
@@ -154,6 +161,7 @@ export default function FindingsMessage({
               {entries.map(({ finding, index, key }) => {
                 const isFixed = Boolean(fixed[key]);
                 const bookPage = displayBookPage(finding.bookPage);
+                const guideRef = displayGuideRef(finding.guideRef);
                 const severity = finding.severity || "minor";
                 return (
                   <li key={key} className={`finding-card${isFixed ? " is-fixed" : ""}`}>
@@ -189,6 +197,15 @@ export default function FindingsMessage({
                     <p className="finding-card-issue">
                       <strong>Temuan:</strong> {finding.issue}
                     </p>
+
+                    {guideRef && (
+                      <p className="finding-card-ref" title="Dasar dari Referensi AI">
+                        <BookOpenText size={13} />
+                        <span>
+                          <strong>Acuan:</strong> {guideRef}
+                        </span>
+                      </p>
+                    )}
 
                     <div className="finding-card-actions">
                       <button

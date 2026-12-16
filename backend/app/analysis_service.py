@@ -658,6 +658,66 @@ def _crosscheck_finding_with_references(
     return normalized
 
 
+_KNOWLEDGE_KIND_LABELS = {
+    "official": "Pedoman resmi",
+    "reviewer": "Contoh reviewer",
+    "supporting": "Referensi pendukung",
+}
+
+
+def reference_excerpt(content: str, query: str, max_chars: int = 320) -> str:
+    """Return the part of a chunk around the first query word it contains."""
+    text = re.sub(r"\s+", " ", str(content or "")).strip()
+    if len(text) <= max_chars:
+        return text
+    lowered = text.casefold()
+    positions = [
+        lowered.find(token)
+        for token in _significant_tokens(query)
+        if lowered.find(token) >= 0
+    ]
+    start = max(0, min(positions) - max_chars // 3) if positions else 0
+    start = min(start, len(text) - max_chars)
+    excerpt = text[start : start + max_chars].strip()
+    return f"{'…' if start > 0 else ''}{excerpt}{'…' if start + max_chars < len(text) else ''}"
+
+
+def select_relevant_references(
+    query: str, chunks: list[dict], *, limit: int = 4, min_overlap: int = 2
+) -> list[dict]:
+    """Keep only chunks that share enough meaningful words with the query.
+
+    Keyword retrieval returns something for almost any question. Requiring a
+    real overlap keeps unrelated Pedoman pages out of chat answers and out of
+    the source list shown to the user.
+    """
+    query_tokens = set(_significant_tokens(query))
+    if not query_tokens:
+        return []
+    needed = min(min_overlap, len(query_tokens))
+    scored: list[tuple[int, int, dict]] = []
+    for position, chunk in enumerate(chunks):
+        overlap = query_tokens & set(_significant_tokens(str(chunk.get("content") or "")))
+        if len(overlap) >= needed:
+            authority = 1 if chunk.get("knowledge_kind") == "official" else 0
+            scored.append((len(overlap), authority, -position, chunk))
+    # Most shared words first; on a tie the official Pedoman outranks examples.
+    scored.sort(key=lambda item: item[:3], reverse=True)
+    return [item[3] for item in scored[:limit]]
+
+
+def reference_to_frontend(chunk: dict, query: str) -> dict:
+    kind = str(chunk.get("knowledge_kind") or "supporting")
+    return {
+        "sourceId": chunk.get("source_id"),
+        "name": str(chunk.get("name") or "Referensi"),
+        "kind": kind,
+        "kindLabel": _KNOWLEDGE_KIND_LABELS.get(kind, "Referensi pendukung"),
+        "pageLabel": str(chunk.get("page_label") or ""),
+        "excerpt": reference_excerpt(str(chunk.get("content") or ""), query),
+    }
+
+
 def _significant_tokens(value: str) -> list[str]:
     return [token for token in _WORD_RE.findall((value or "").casefold()) if token not in _STOPWORDS]
 
@@ -2579,12 +2639,31 @@ class AnalysisService:
                 history.pop()
 
             if not _requires_structured_follow_up(message_text):
+                reference_chunks: list[dict] = []
                 if quick_chat:
                     compact_findings, context_note = [], ""
                 else:
                     compact_findings, context_note = _follow_up_context(
                         message_text, current_findings
                     )
+                    reference_chunks = select_relevant_references(
+                        message_text,
+                        self.database.search_knowledge(
+                            message_text,
+                            limit=getattr(self.settings, "rag_max_chunks", 8),
+                        ),
+                    )
+                chunk_chars = getattr(self.settings, "rag_chunk_chars", 900)
+                reference_block = (
+                    "\n\n".join(
+                        f"[{index}] {_KNOWLEDGE_KIND_LABELS.get(str(item.get('knowledge_kind') or 'supporting'), 'Referensi pendukung')}"
+                        f" - {item.get('name')} ({item.get('page_label') or 'bagian terkait'}):\n"
+                        f"{str(item.get('content') or '')[:chunk_chars]}"
+                        for index, item in enumerate(reference_chunks, start=1)
+                    )
+                    if reference_chunks
+                    else "Tidak ada cuplikan referensi yang cocok dengan pertanyaan ini."
+                )
                 if quick_chat:
                     messages = [
                         {
@@ -2610,9 +2689,13 @@ FAKTA SISTEM:
 - Total temuan aktif saat ini: {len(current_findings)}.
 - {context_note}
 
+CUPLIKAN REFERENSI AI (dari menu Referensi AI):
+{reference_block}
+
 Aturan:
 - Lakukan persis apa yang diminta pengguna; jangan menambah ringkasan atau tabel yang tidak diminta.
-- Gunakan hanya informasi dari percakapan dan temuan aktif di atas, dan sebut temuan dengan nomornya.
+- Gunakan hanya informasi dari percakapan, temuan aktif, dan cuplikan referensi di atas; sebut temuan dengan nomornya.
+- Untuk pertanyaan tentang aturan atau pedoman, jawab berdasarkan cuplikan referensi dan sebut sumbernya dengan nomor, misalnya [1]. Pedoman resmi lebih kuat daripada contoh reviewer. Bila cuplikan tidak memuat jawabannya, katakan belum ditemukan di Referensi AI; jangan mengarang aturan.
 - Jangan mengaku telah melihat halaman atau bukti baru.
 - Jika permintaan pengguna ambigu, tanyakan satu pertanyaan singkat untuk memperjelas.
 - Pada jawaban ini daftar temuan tidak berubah. Jangan menulis seolah-olah temuan sudah diubah (misalnya "Saran baru: ..."). Bila pengguna ingin menghapus atau mengubah temuan, minta ia menyebut nomor temuannya, misalnya "hapus temuan nomor 3".
@@ -2651,6 +2734,16 @@ Aturan:
                     role="assistant",
                     kind="text",
                     text=reply,
+                    payload=(
+                        {
+                            "references": [
+                                reference_to_frontend(item, message_text)
+                                for item in reference_chunks
+                            ]
+                        }
+                        if reference_chunks
+                        else None
+                    ),
                 )
                 yield ndjson({"type": "complete", "message": assistant_message})
                 return

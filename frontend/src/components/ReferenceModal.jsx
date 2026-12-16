@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BookOpenText, FileSpreadsheet, RefreshCw, Trash2, Upload, X } from "lucide-react";
+import { BookOpenText, FileSpreadsheet, RefreshCw, Search, Trash2, Upload, X } from "lucide-react";
 import { useToast } from "../context/ToastContext.jsx";
 import * as chatService from "../services/chatService.js";
 import { formatChatDate } from "../utils/format.js";
@@ -16,6 +16,9 @@ export default function ReferenceModal({
   const [sources, setSources] = useState([]);
   const [loading, setLoading] = useState(false);
   const [knowledgeKind, setKnowledgeKind] = useState("auto");
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState(null);
+  const [searching, setSearching] = useState(false);
 
   const loadSources = async () => {
     try {
@@ -74,6 +77,20 @@ export default function ReferenceModal({
     }
   };
 
+  const handleSearch = async (event) => {
+    event.preventDefault();
+    const text = query.trim();
+    if (!text) return;
+    try {
+      setSearching(true);
+      setResults(await chatService.searchKnowledge(text));
+    } catch (error) {
+      showToast(error.message, "warning");
+    } finally {
+      setSearching(false);
+    }
+  };
+
   const handleReindex = async () => {
     try {
       setLoading(true);
@@ -108,12 +125,57 @@ export default function ReferenceModal({
         </div>
 
         <div className="reference-modal-info">
-          AI tidak dilatih ulang. Setiap file langsung masuk indeks RAG dan cuplikan yang
-          relevan dipakai pada pemeriksaan berikutnya. Pedoman resmi menjadi dasar normatif,
-          hasil reviewer menjadi contoh penerapan, dan referensi lain menjadi pendukung.
-          Unggahan dengan nama yang sama otomatis mengganti versi lama agar acuan tidak bercampur.
-          Format yang didukung: PDF, XLSX, TXT, dan MD; maksimal {maxFileMb} MB pada deployment ini.
+          <strong>Dipakai AI untuk:</strong>
+          <ul>
+            <li>Memeriksa PDF: tiap temuan dicocokkan ke referensi dan acuannya tampil di kartu temuan.</li>
+            <li>Menjawab pertanyaan di chat: jawaban menyertakan cuplikan sumber yang dipakai.</li>
+            <li>Pedoman resmi menjadi aturan, contoh reviewer menjadi pola koreksi.</li>
+          </ul>
+          File dengan nama sama otomatis mengganti versi lama. Format PDF, XLSX, TXT, MD;
+          maksimal {maxFileMb} MB.
         </div>
+
+        <form className="reference-search" onSubmit={handleSearch}>
+          <label htmlFor="reference-search-input">Cek isi referensi</label>
+          <div className="reference-search-row">
+            <Search size={14} className="reference-search-icon" />
+            <input
+              id="reference-search-input"
+              type="text"
+              placeholder="Contoh: penulisan satuan rupiah, judul tabel"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                if (!event.target.value.trim()) setResults(null);
+              }}
+            />
+            <button type="submit" className="btn btn-secondary btn-sm" disabled={searching || !query.trim()}>
+              {searching ? <RefreshCw size={14} className="spin" /> : "Cari"}
+            </button>
+          </div>
+          {results && (
+            <div className="reference-search-results">
+              {results.length === 0 ? (
+                <p className="reference-search-empty">
+                  Tidak ada cuplikan yang cocok. AI tidak punya acuan untuk topik ini.
+                </p>
+              ) : (
+                results.map((result, index) => (
+                  <div className="reference-search-result" key={`${result.sourceId}-${index}`}>
+                    <div className="reference-sources-head">
+                      <strong>{result.name}</strong>
+                      {result.pageLabel && <span>· {result.pageLabel}</span>}
+                      <span className={`reference-kind-badge kind-${result.kind}`}>
+                        {result.kindLabel}
+                      </span>
+                    </div>
+                    <p>{result.excerpt}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </form>
 
         {storagePersistent === false && (
           <div className="reference-storage-warning">

@@ -17,7 +17,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .analysis_service import AnalysisService
+from .analysis_service import (
+    AnalysisService,
+    reference_to_frontend,
+    select_relevant_references,
+)
 from .blob_upload import (
     CLIENT_TOKEN_EVENT,
     BlobStorage,
@@ -469,6 +473,18 @@ async def upload_knowledge(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         temporary.unlink(missing_ok=True)
+
+
+@app.get("/api/knowledge/search")
+def search_knowledge_sources(q: str = "", limit: int = 6):
+    """Show which reference passages the AI would retrieve for a question."""
+    query = (q or "").strip()[:500]
+    if not query:
+        return []
+    limit = max(1, min(10, limit))
+    chunks = database.search_knowledge(query, limit=limit * 2)
+    relevant = select_relevant_references(query, chunks, limit=limit, min_overlap=1)
+    return [reference_to_frontend(chunk, query) for chunk in relevant]
 
 
 @app.post("/api/knowledge/reindex")

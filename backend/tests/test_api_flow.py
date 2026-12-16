@@ -354,6 +354,26 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/knowledge").status_code, 200)
         self.assertEqual(self.client.post("/api/knowledge/reindex").status_code, 200)
 
+    def test_knowledge_search_returns_excerpts(self):
+        reference = self.settings.uploads_dir.parent / "aturan.txt"
+        reference.write_text(
+            "Satuan rupiah ditulis Rp tanpa spasi sebelum angka.", encoding="utf-8"
+        )
+        with reference.open("rb") as handle:
+            uploaded = self.client.post(
+                "/api/knowledge",
+                files={"file": ("Pedoman Rupiah.txt", handle, "text/plain")},
+                data={"knowledge_kind": "official"},
+            )
+        self.assertEqual(uploaded.status_code, 201)
+        response = self.client.get("/api/knowledge/search", params={"q": "penulisan rupiah"})
+        self.assertEqual(response.status_code, 200)
+        results = response.json()
+        self.assertEqual(results[0]["name"], "Pedoman Rupiah.txt")
+        self.assertEqual(results[0]["kindLabel"], "Pedoman resmi")
+        self.assertIn("tanpa spasi", results[0]["excerpt"])
+        self.assertEqual(self.client.get("/api/knowledge/search").json(), [])
+
 
 class ClientTokenFormatTests(unittest.TestCase):
     def test_matches_vercel_blob_js_sdk_output(self):

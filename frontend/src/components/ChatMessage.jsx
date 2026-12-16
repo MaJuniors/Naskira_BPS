@@ -1,4 +1,5 @@
 import React from "react";
+import ReferenceSources from "./ReferenceSources.jsx";
 import FileAttachment from "./FileAttachment.jsx";
 import FindingsMessage from "./FindingsMessage.jsx";
 import RichText from "./RichText.jsx";
@@ -35,6 +36,9 @@ export default function ChatMessage({ message, onExport, onAsk, fixed, onToggleF
               ) : (
                 <RichText className="chat-bubble-text" text={message.text} />
               )
+            )}
+            {!isUser && message.references?.length > 0 && (
+              <ReferenceSources references={message.references} />
             )}
             {isFindings && (
               <FindingsMessage

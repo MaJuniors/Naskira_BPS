@@ -208,3 +208,8 @@ export function deleteKnowledgeSource(sourceId) {
 export function reindexKnowledge() {
   return request("/api/knowledge/reindex", { method: "POST" });
 }
+
+export function searchKnowledge(query, limit = 6) {
+  const params = new URLSearchParams({ q: query, limit: String(limit) });
+  return request(`/api/knowledge/search?${params.toString()}`);
+}

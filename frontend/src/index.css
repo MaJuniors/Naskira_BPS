@@ -39,7 +39,7 @@
     Arial, sans-serif;
 
   /* Layout */
-  --sidebar-width: 272px;
+  --sidebar-width: 304px;
   --header-height: 60px;
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -2194,4 +2194,265 @@ img {
 .rich-text-heading {
   font-weight: 700;
   color: var(--color-gray-900);
+}
+
+/* ==========================================================================
+   Scrollbar serasi tema
+   ========================================================================== */
+
+/* Area terang: thumb biru keabuan, track transparan agar tidak tampak
+   sebagai garis putih/abu di tepi halaman. */
+.chat-scroll-area,
+.reference-modal,
+.reference-search-results {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(11, 55, 104, 0.28) transparent;
+}
+
+/* Sidebar gelap: thumb putih transparan di atas navy. */
+.sidebar-history {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+
+.chat-scroll-area::-webkit-scrollbar,
+.reference-modal::-webkit-scrollbar,
+.reference-search-results::-webkit-scrollbar,
+.sidebar-history::-webkit-scrollbar {
+  width: 8px;
+}
+
+.chat-scroll-area::-webkit-scrollbar-track,
+.reference-modal::-webkit-scrollbar-track,
+.reference-search-results::-webkit-scrollbar-track,
+.sidebar-history::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-scroll-area::-webkit-scrollbar-thumb,
+.reference-modal::-webkit-scrollbar-thumb,
+.reference-search-results::-webkit-scrollbar-thumb {
+  border-radius: 8px;
+  background: rgba(11, 55, 104, 0.28);
+}
+
+.sidebar-history::-webkit-scrollbar-thumb {
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.chat-scroll-area::-webkit-scrollbar-thumb:hover,
+.reference-modal::-webkit-scrollbar-thumb:hover {
+  background: rgba(11, 55, 104, 0.45);
+}
+
+.sidebar-history::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.chat-scroll-area::-webkit-scrollbar-button,
+.sidebar-history::-webkit-scrollbar-button {
+  display: none;
+}
+
+/* ==========================================================================
+   Referensi AI: cara pakai, cek isi, dan sumber jawaban
+   ========================================================================== */
+
+.reference-modal {
+  overflow-y: auto;
+}
+
+.reference-list {
+  overflow: visible;
+  min-height: 0;
+}
+
+.reference-modal-info ul {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+  list-style: disc;
+}
+
+.reference-modal-info li {
+  margin: 2px 0;
+}
+
+.reference-modal-info strong {
+  color: var(--color-gray-700);
+}
+
+.reference-search {
+  margin: 14px 22px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reference-search > label {
+  color: var(--color-gray-500);
+  font-size: 11px;
+}
+
+.reference-search-row {
+  position: relative;
+  display: flex;
+  gap: 8px;
+}
+
+.reference-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-gray-400);
+  pointer-events: none;
+}
+
+.reference-search-row input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 10px 6px 30px;
+  border: 1px solid var(--color-gray-300);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--color-gray-800);
+}
+
+.reference-search-row input:focus-visible {
+  outline: 2px solid rgba(11, 143, 211, 0.35);
+  border-color: var(--color-blue);
+}
+
+.reference-search-results {
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--color-gray-200);
+  border-radius: var(--radius-md);
+}
+
+.reference-search-result {
+  padding: 10px 12px;
+  border-top: 1px solid var(--color-gray-100);
+}
+
+.reference-search-result:first-child {
+  border-top: 0;
+}
+
+.reference-search-result p,
+.reference-sources-list p {
+  margin: 4px 0 0;
+  color: var(--color-gray-600);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.reference-search-empty {
+  margin: 0;
+  padding: 12px;
+  color: var(--color-gray-500);
+  font-size: 12px;
+}
+
+.reference-sources-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--color-gray-500);
+}
+
+.reference-sources-head strong {
+  color: var(--color-gray-800);
+  word-break: break-word;
+}
+
+.reference-kind-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--color-gray-100);
+  color: var(--color-gray-600);
+}
+
+.reference-kind-badge.kind-official {
+  background: var(--color-blue-light);
+  color: var(--color-blue-dark);
+}
+
+.reference-kind-badge.kind-reviewer {
+  background: var(--color-verify-bg);
+  color: var(--color-verify);
+}
+
+.reference-sources {
+  margin-top: 10px;
+  border-top: 1px solid var(--color-gray-100);
+  padding-top: 8px;
+}
+
+.reference-sources-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--color-blue-lighter);
+  color: var(--color-blue-dark);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.reference-sources-toggle:hover {
+  background: var(--color-blue-light);
+}
+
+.reference-sources-chevron {
+  transition: transform 0.15s ease;
+}
+
+.reference-sources.is-open .reference-sources-chevron {
+  transform: rotate(180deg);
+}
+
+.reference-sources-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reference-sources-list li {
+  padding: 8px 10px;
+  border-left: 3px solid var(--color-blue);
+  border-radius: 0 6px 6px 0;
+  background: var(--color-gray-50);
+}
+
+.reference-sources-number {
+  color: var(--color-blue-dark);
+  font-weight: 700;
+}
+
+.finding-card-ref {
+  margin: 0;
+}
+
+.finding-card-ref strong {
+  font-weight: 600;
+}
+
+@media (max-width: 880px) {
+  .chat-sidebar {
+    width: min(var(--sidebar-width), 86vw);
+  }
 }
