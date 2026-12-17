@@ -20,8 +20,6 @@ from pathlib import Path
 
 import fitz
 
-from .hidden_text import drop_hidden_spans
-
 
 PEDOMAN = "Pedoman_Pembuatan_Publikasi_BPS_2023.txt"
 REVIEWER_PATTERN = "Pola koreksi reviewer BPS (tata letak)"
@@ -69,10 +67,6 @@ _FOREIGN_TERMS = {
 # Kata yang juga lazim/baku dalam bahasa Indonesia tidak ditandai hanya
 # karena tercetak miring di tempat lain.
 _INDONESIAN_HOMOGRAPHS = {
-    # Label keterangan baku sering dicetak miring di halaman pembuka bab
-    # (dekoratif), sehingga sempat dianggap istilah asing.
-    "tabel", "gambar", "grafik", "lampiran", "halaman", "catatan", "sumber",
-    "keterangan", "bab", "daftar", "pustaka",
     "data", "total", "standar", "indeks", "inflasi", "persen", "rasio",
     "tren", "status", "area", "model", "media", "sektor", "kota", "provinsi",
     "metode", "nasional", "internasional", "global", "volume", "nilai",
@@ -158,7 +152,6 @@ def _page_lines(page) -> list[Line]:
         # TEXTFLAGS_TEXT leaves image bytes out of the dict, which is the
         # dominant cost on infographic/map pages.
         raw = page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)
-        drop_hidden_spans(page, raw)
     except Exception:
         return []
     lines: list[Line] = []
@@ -194,40 +187,6 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[A-Za-zÀ-ÿ]+(?:-[A-Za-zÀ-ÿ]+)*", text)
 
 
-_SENTENCE_END_RE = re.compile(r"[.:;!?)\]]\s*$")
-
-
-def _is_caption_start(lines: list[Line], line: Line) -> bool:
-    """True for a real table/figure caption, false for an in-text reference.
-
-    Body text often wraps so that a line begins with "Gambar 3.2. Rata-rata
-    ..." or "Gambar 3.9 menunjukkan ...". Those are sentences that mention a
-    figure, and checking them as titles produced dozens of false
-    "Capitalize Each Word" findings.
-    """
-    match = _TITLE_START_RE.match(line.text)
-    if not match:
-        return False
-    rest = line.text[match.end():].lstrip(" .:\t")
-    first = _words(rest[:40])
-    if first and first[0][0].islower():
-        return False
-    for other in lines:
-        if other is line or other.block != line.block:
-            continue
-        gap = line.bbox[1] - other.bbox[3]
-        overlaps = other.bbox[0] < line.bbox[2] and line.bbox[0] < other.bbox[2]
-        if (
-            overlaps
-            and -0.5 <= gap <= line.height
-            and abs(other.size - line.size) < 0.6
-            and not _SENTENCE_END_RE.search(other.text)
-        ):
-            # The line above continues into this one: mid-sentence.
-            return False
-    return True
-
-
 def _title_lines(lines: list[Line], start: Line) -> list[Line]:
     """The caption line plus the wrapped lines that belong to it."""
     group = [start]
@@ -242,11 +201,7 @@ def _title_lines(lines: list[Line], start: Line) -> list[Line]:
         pitch = line.bbox[1] - current.bbox[1]
         if pitch <= 0.3:
             # Same baseline (e.g. number and title set as separate lines).
-            # When the caption line already carries title text, a line on the
-            # same baseline is the other column of a bilingual layout.
-            label_only = not _TITLE_START_RE.sub("", start.text, count=1).strip(" .:\t")
-            near = line.bbox[0] - max(item.bbox[2] for item in group) <= 6.0
-            if (label_only or near) and abs(line.size - start.size) < 0.6 and line.bold == start.bold:
+            if abs(line.size - start.size) < 0.6 and line.bold == start.bold:
                 group.append(line)
             continue
         if (
@@ -294,7 +249,7 @@ def build_style_context(path: Path, max_pages: int = 400) -> StyleContext:
                 context.summary_rows.extend(_summary_rows(document[index], index + 1, lines))
                 context.table_fonts[index + 1] = _table_zone_fonts(document[index], lines)
             for line in lines:
-                if line.text.startswith("Lanjutan") or not _is_caption_start(lines, line):
+                if not _TITLE_START_RE.match(line.text) or line.text.startswith("Lanjutan"):
                     continue
                 group = sorted(_title_lines(lines, line), key=lambda item: item.bbox[1])
                 tops = sorted({round(item.bbox[1], 1) for item in group})
@@ -557,7 +512,7 @@ def _rule_title_case(page_number: int, lines: list[Line]) -> list[dict]:
     findings = []
     used: set[int] = set()
     for line in lines:
-        if id(line) in used or not _is_caption_start(lines, line):
+        if id(line) in used or not _TITLE_START_RE.match(line.text):
             continue
         if line.text.startswith("Lanjutan"):
             continue
@@ -782,7 +737,7 @@ def _rule_title_spacing(
     used: set[int] = set()
     typical_pitch = context.typical_title_pitch
     for line in lines:
-        if id(line) in used or not _is_caption_start(lines, line):
+        if id(line) in used or not _TITLE_START_RE.match(line.text):
             continue
         group = sorted(_title_lines(lines, line), key=lambda item: item.bbox[1])
         used.update(id(item) for item in group)

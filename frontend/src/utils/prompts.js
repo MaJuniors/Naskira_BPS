@@ -5,11 +5,6 @@ export const DEFAULT_PROMPT_ON_EMPTY =
 export const RESCREEN_PROMPT =
   "Periksa ulang seluruh publikasi ini dan tambahkan temuan yang terlewat.";
 
-// Dikirim otomatis bila server berhenti di tengah dokumen karena batas waktu.
-export const CONTINUE_PROMPT = "Lanjutkan pemeriksaan";
-// Batas putaran otomatis per unggahan agar tidak berulang tanpa akhir.
-export const MAX_AUTO_CONTINUE = 20;
-
 export const FOLLOW_UP_SUGGESTIONS = [
   "Jelaskan temuan urgent dan dasar pedomannya",
   "Buat ringkasan temuan untuk atasan",
