@@ -190,6 +190,59 @@ export async function exportAnalysis(chatId) {
   };
 }
 
+// Vercel limits each response to 4.5 MB, so the original PDF arrives in chunks
+// and the server sends only the small comment layer that is appended to it.
+export async function downloadCommentedPdf(chatId, onProgress) {
+  const base = `${API_BASE}/api/chats/${encodeURIComponent(chatId)}/annotated-pdf`;
+  const manifestResponse = await fetch(base);
+  if (!manifestResponse.ok) throw new Error(await parseError(manifestResponse));
+  const manifest = await manifestResponse.json();
+  const fileQuery = `file=${encodeURIComponent(manifest.fileId)}`;
+  const totalSteps = manifest.chunkCount + 1;
+
+  onProgress?.(0, totalSteps);
+  const commentsResponse = await fetch(`${base}/comments?${fileQuery}`);
+  if (!commentsResponse.ok) throw new Error(await parseError(commentsResponse));
+  const mode = commentsResponse.headers.get("X-Naskira-Mode") || "incremental";
+  const placed = Number(commentsResponse.headers.get("X-Naskira-Placed") || 0);
+  const notes = Number(commentsResponse.headers.get("X-Naskira-Notes") || 0);
+  const commentLayer = await commentsResponse.blob();
+  onProgress?.(1, totalSteps);
+
+  const parts = [];
+  if (mode === "incremental") {
+    for (let index = 0; index < manifest.chunkCount; index += 1) {
+      const response = await fetch(`${base}/source/${index}?${fileQuery}`);
+      if (!response.ok) throw new Error(await parseError(response));
+      parts.push(await response.blob());
+      onProgress?.(index + 2, totalSteps);
+    }
+    const received = parts.reduce((sum, part) => sum + part.size, 0);
+    if (received !== manifest.sourceSize) {
+      throw new Error("Unduhan PDF tidak lengkap. Coba lagi.");
+    }
+  }
+  parts.push(commentLayer);
+
+  const blob = new Blob(parts, { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = manifest.fileName || "publikasi - komentar Naskira.pdf";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return {
+    success: true,
+    fileName: anchor.download,
+    message:
+      notes > 0
+        ? `PDF berkomentar diunduh: ${placed} temuan ditandai di teks, ${notes} sebagai catatan di pojok halaman.`
+        : `PDF berkomentar diunduh: ${placed} temuan ditandai langsung di teks.`,
+  };
+}
+
 export function getKnowledgeSources() {
   return request("/api/knowledge");
 }

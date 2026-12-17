@@ -15,6 +15,19 @@ from typing import Iterable
 from .schemas import finding_to_frontend, finding_to_internal
 
 
+def _anchor_json(finding: dict) -> str | None:
+    """JSON for the finding's PDF rectangles, or None when it has none."""
+    boxes = finding.get("anchor_boxes") or []
+    return json.dumps(boxes, separators=(",", ":")) if boxes else None
+
+
+def _row_value(row, key: str):
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return None
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -107,6 +120,7 @@ class Database:
                     evidence_source TEXT NOT NULL DEFAULT 'text',
                     evidence_region TEXT,
                     confidence TEXT NOT NULL DEFAULT 'medium',
+                    anchor_boxes TEXT,
                     last_seen_at TEXT,
                     created_at TEXT NOT NULL
                 );
@@ -162,6 +176,7 @@ class Database:
                     "evidence_region": "TEXT",
                     "confidence": "TEXT NOT NULL DEFAULT 'medium'",
                     "last_seen_at": "TEXT",
+                    "anchor_boxes": "TEXT",
                 },
             }
             for table, columns in migrations.items():
@@ -399,6 +414,37 @@ class Database:
             ).fetchone()
         return dict(row) if row else None
 
+    def get_latest_file_meta(self, chat_id: str) -> dict | None:
+        """Latest upload of a chat without pulling the stored PDF bytes."""
+        with self.connect() as db:
+            row = db.execute(
+                """
+                SELECT id, original_name, stored_path, size_bytes, sha256, created_at,
+                    CASE WHEN content_blob IS NULL THEN 0 ELSE 1 END AS has_content
+                FROM uploaded_files WHERE chat_id=? ORDER BY created_at DESC LIMIT 1
+                """,
+                (chat_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        meta = dict(row)
+        meta["has_content"] = bool(meta.get("has_content"))
+        return meta
+
+    def read_uploaded_file_chunk(self, file_id: str, offset: int, length: int) -> bytes:
+        """Return ``length`` bytes of a stored PDF starting at ``offset`` (0-based)."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT substr(content_blob, ?, ?) AS part FROM uploaded_files WHERE id=?",
+                (int(offset) + 1, int(length), file_id),
+            ).fetchone()
+        if row is None:
+            return b""
+        part = dict(row).get("part")
+        if isinstance(part, memoryview):
+            part = part.tobytes()
+        return bytes(part or b"")
+
     def update_analysis_state(
         self,
         chat_id: str,
@@ -499,7 +545,8 @@ class Database:
                     db.execute(
                         """
                         UPDATE findings SET last_seen_at=?, needs_verification=?,
-                            confidence=?, evidence_source=?, evidence_region=?
+                            confidence=?, evidence_source=?, evidence_region=?,
+                            anchor_boxes=COALESCE(?, anchor_boxes)
                         WHERE id=?
                         """,
                         (
@@ -508,6 +555,7 @@ class Database:
                             finding["confidence"],
                             finding["evidence_source"],
                             finding["evidence_region"],
+                            _anchor_json(finding),
                             dict(existing)["id"],
                         ),
                     )
@@ -520,8 +568,8 @@ class Database:
                         id, chat_id, ordinal, pdf_page, book_page, section, severity,
                         evidence, issue, suggestion, guide_ref, needs_verification,
                         review_status, fingerprint, evidence_source, evidence_region,
-                        confidence, last_seen_at, created_at
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        confidence, last_seen_at, created_at, anchor_boxes
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         finding_id, chat_id, max_ordinal, finding["pdf_page"],
@@ -530,6 +578,7 @@ class Database:
                         finding["guide_ref"], int(finding["needs_verification"]),
                         "candidate", fingerprint, finding["evidence_source"],
                         finding["evidence_region"], finding["confidence"], now, now,
+                        _anchor_json(finding),
                     ),
                 )
                 known[fingerprint] = {"id": finding_id}
@@ -549,8 +598,8 @@ class Database:
                         id, chat_id, ordinal, pdf_page, book_page, section, severity,
                         evidence, issue, suggestion, guide_ref, needs_verification,
                         review_status, fingerprint, evidence_source, evidence_region,
-                        confidence, last_seen_at, created_at
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        confidence, last_seen_at, created_at, anchor_boxes
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         new_id("finding"),
@@ -572,6 +621,7 @@ class Database:
                         finding["confidence"],
                         now,
                         now,
+                        _anchor_json(finding),
                     ),
                 )
             db.execute("UPDATE chats SET updated_at=? WHERE id=?", (now, chat_id))
@@ -595,6 +645,7 @@ class Database:
                 "evidence_source": row["evidence_source"],
                 "evidence_region": row["evidence_region"],
                 "confidence": row["confidence"],
+                "anchor_boxes": _row_value(row, "anchor_boxes"),
             },
             finding_id=row["id"],
         )

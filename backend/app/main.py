@@ -35,6 +35,7 @@ from .database import Database
 from .export_service import build_xlsx
 from .knowledge_service import ALLOWED_REFERENCE_EXTENSIONS, KnowledgeService, safe_filename
 from .groq_provider import GroqProvider
+from .pdf_annotation_service import AnnotationError, build_commented_pdf
 from .pdf_service import validate_pdf
 from .postgres_database import PostgresDatabase
 from .schemas import ChatCreate
@@ -91,6 +92,7 @@ if settings.cors_origins or not settings.is_vercel:
         allow_credentials=False,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type"],
+        expose_headers=["X-Naskira-Mode", "X-Naskira-Placed", "X-Naskira-Notes"],
     )
 
 
@@ -434,6 +436,128 @@ def export_chat(chat_id: str):
                 "attachment; filename=hasil-standardisasi.xlsx; "
                 f"filename*=UTF-8''{quote(filename)}"
             )
+        },
+    )
+
+
+# Vercel Functions reject response bodies above 4.5 MB, so the original PDF is
+# served in chunks below that and the browser appends the comment layer.
+ANNOTATED_PDF_CHUNK_BYTES = 3 * 1024 * 1024
+
+
+def _latest_file_or_error(chat_id: str, file_id: str | None = None) -> dict:
+    meta = database.get_latest_file_meta(chat_id)
+    if not meta:
+        raise HTTPException(
+            status_code=404, detail="Belum ada PDF pada percakapan ini."
+        )
+    if file_id and meta["id"] != file_id:
+        raise HTTPException(
+            status_code=409,
+            detail="PDF pada percakapan ini sudah berganti. Ulangi unduhan.",
+        )
+    stored = Path(str(meta.get("stored_path") or ""))
+    meta["local_path"] = stored if stored.is_file() else None
+    if meta["local_path"] is None and not meta["has_content"]:
+        raise HTTPException(
+            status_code=410,
+            detail=(
+                "PDF asli tidak lagi tersimpan di server, jadi komentar tidak bisa "
+                "ditempelkan. Unggah ulang PDF lalu periksa kembali."
+            ),
+        )
+    return meta
+
+
+def _commented_file_name(original_name: str) -> str:
+    stem = Path(original_name or "publikasi.pdf").stem or "publikasi"
+    return f"{stem} - komentar Naskira.pdf"
+
+
+@app.get("/api/chats/{chat_id}/annotated-pdf")
+def annotated_pdf_manifest(chat_id: str):
+    """Describe how the browser assembles the PDF with Naskira's comments."""
+    chat = _get_chat_or_404(chat_id)
+    findings = chat.get("activeFindings") or []
+    if not findings:
+        raise HTTPException(status_code=409, detail="Belum ada temuan untuk ditempel ke PDF.")
+    meta = _latest_file_or_error(chat_id)
+    size = int(meta["size_bytes"])
+    return {
+        "fileId": meta["id"],
+        "fileName": _commented_file_name(meta["original_name"]),
+        "sourceSize": size,
+        "chunkSize": ANNOTATED_PDF_CHUNK_BYTES,
+        "chunkCount": max(1, -(-size // ANNOTATED_PDF_CHUNK_BYTES)),
+        "findingCount": len(findings),
+    }
+
+
+@app.get("/api/chats/{chat_id}/annotated-pdf/source/{index}")
+def annotated_pdf_source_chunk(chat_id: str, index: int, file: str = ""):
+    """One chunk of the original, unmodified PDF bytes."""
+    _get_chat_or_404(chat_id)
+    meta = _latest_file_or_error(chat_id, file or None)
+    size = int(meta["size_bytes"])
+    offset = index * ANNOTATED_PDF_CHUNK_BYTES
+    if index < 0 or offset >= max(size, 1):
+        raise HTTPException(status_code=404, detail="Bagian PDF tidak ditemukan.")
+    length = min(ANNOTATED_PDF_CHUNK_BYTES, size - offset)
+    if meta["local_path"] is not None:
+        with meta["local_path"].open("rb") as source:
+            source.seek(offset)
+            data = source.read(length)
+    else:
+        data = database.read_uploaded_file_chunk(meta["id"], offset, length)
+    if len(data) != length:
+        raise HTTPException(status_code=500, detail="Isi PDF asli tidak lengkap di server.")
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/chats/{chat_id}/annotated-pdf/comments")
+def annotated_pdf_comments(chat_id: str, file: str = ""):
+    """The comment layer: an incremental PDF update to append to the original."""
+    chat = _get_chat_or_404(chat_id)
+    findings = chat.get("activeFindings") or []
+    if not findings:
+        raise HTTPException(status_code=409, detail="Belum ada temuan untuk ditempel ke PDF.")
+    meta = _latest_file_or_error(chat_id, file or None)
+    temporary: Path | None = None
+    try:
+        source = meta["local_path"]
+        if source is None:
+            record = database.get_latest_file(chat_id) or {}
+            content = record.get("content_blob")
+            if isinstance(content, memoryview):
+                content = content.tobytes()
+            if not content:
+                raise HTTPException(status_code=410, detail="PDF asli tidak lagi tersimpan di server.")
+            descriptor, name = tempfile.mkstemp(prefix="naskira-source-", suffix=".pdf")
+            temporary = Path(name)
+            with open(descriptor, "wb", closefd=True) as target:
+                target.write(bytes(content))
+            source = temporary
+        try:
+            result = build_commented_pdf(
+                source, findings, max_full_bytes=ANNOTATED_PDF_CHUNK_BYTES
+            )
+        except AnnotationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return Response(
+        content=result.data,
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Naskira-Mode": result.mode,
+            "X-Naskira-Placed": str(result.placed),
+            "X-Naskira-Notes": str(result.notes),
         },
     )
 

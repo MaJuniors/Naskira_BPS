@@ -1,5 +1,5 @@
 import React from "react";
-import { BookOpenText, Download, Menu, RefreshCw, RotateCcw } from "lucide-react";
+import { BookOpenText, Download, FileText, Menu, RefreshCw, RotateCcw } from "lucide-react";
 
 function statusText(ai) {
   if (!ai || ai.status === "checking") return "Memeriksa AI...";
@@ -22,6 +22,8 @@ export default function ChatHeader({
   busy = false,
   onRescreen,
   onExport,
+  onDownloadPdf,
+  downloadingPdf = false,
 }) {
   const ai = health?.ai || { status: "checking" };
   return (
@@ -64,6 +66,19 @@ export default function ChatHeader({
               <Download size={14} />
               <span>Export Excel</span>
             </button>
+            {onDownloadPdf && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm chat-header-action"
+                onClick={onDownloadPdf}
+                disabled={busy || downloadingPdf}
+                aria-label="Unduh PDF berkomentar"
+                title="Unduh PDF asli dengan komentar temuan di bagian yang salah"
+              >
+                <FileText size={14} />
+                <span>{downloadingPdf ? "Menyiapkan..." : "PDF berkomentar"}</span>
+              </button>
+            )}
           </>
         )}
         <button

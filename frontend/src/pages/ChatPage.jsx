@@ -43,6 +43,7 @@ export default function ChatPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [referenceModalOpen, setReferenceModalOpen] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [pendingMessages, setPendingMessages] = useState([]);
   const [processing, setProcessing] = useState(INITIAL_PROCESSING);
   const [isSending, setIsSending] = useState(false);
@@ -208,6 +209,19 @@ export default function ChatPage() {
       showToast(result.message, "success");
     } catch (error) {
       showToast(error.message, "warning");
+    }
+  };
+
+  const handleDownloadCommentedPdf = async () => {
+    if (!activeChat || downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      const result = await chatService.downloadCommentedPdf(activeChat.id);
+      showToast(result.message, "success");
+    } catch (error) {
+      showToast(error.message, "warning");
+    } finally {
+      setDownloadingPdf(false);
     }
   };
 
@@ -390,6 +404,8 @@ export default function ChatPage() {
           busy={isSending}
           onRescreen={() => handleSend({ text: RESCREEN_PROMPT, file: null })}
           onExport={handleExport}
+          onDownloadPdf={handleDownloadCommentedPdf}
+          downloadingPdf={downloadingPdf}
         />
 
         <div className="chat-scroll-area">
@@ -421,6 +437,8 @@ export default function ChatPage() {
                       key={message.id}
                       message={message}
                       onExport={handleExport}
+                      onDownloadPdf={handleDownloadCommentedPdf}
+                      downloadingPdf={downloadingPdf}
                       onAsk={isSending ? undefined : (text) => handleSend({ text, file: null })}
                       fixed={fixedFindings[activeChat?.id] || {}}
                       onToggleFixed={activeChat?.id ? handleToggleFixed : undefined}

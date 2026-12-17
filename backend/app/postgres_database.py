@@ -103,6 +103,7 @@ class PostgresDatabase(Database):
                     review_status TEXT NOT NULL DEFAULT 'candidate', fingerprint TEXT,
                     evidence_source TEXT NOT NULL DEFAULT 'text', evidence_region TEXT,
                     confidence TEXT NOT NULL DEFAULT 'medium', last_seen_at TEXT,
+                    anchor_boxes TEXT,
                     created_at TEXT NOT NULL
                 )
                 """,
@@ -143,6 +144,7 @@ class PostgresDatabase(Database):
                 "ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_region TEXT",
                 "ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence TEXT NOT NULL DEFAULT 'medium'",
                 "ALTER TABLE findings ADD COLUMN IF NOT EXISTS last_seen_at TEXT",
+                "ALTER TABLE findings ADD COLUMN IF NOT EXISTS anchor_boxes TEXT",
             )
             for statement in migrations:
                 db.execute(statement)

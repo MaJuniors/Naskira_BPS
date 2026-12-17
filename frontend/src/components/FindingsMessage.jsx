@@ -5,6 +5,7 @@ import {
   CheckCheck,
   Copy,
   Download,
+  FileText,
   MessageCircleQuestion,
   ShieldAlert,
 } from "lucide-react";
@@ -53,6 +54,8 @@ export default function FindingsMessage({
   summary,
   findings,
   onExport,
+  onDownloadPdf,
+  downloadingPdf = false,
   onAsk,
   fixed = {},
   onToggleFixed,
@@ -259,6 +262,18 @@ export default function FindingsMessage({
               <Download size={14} />
               Export Excel
             </button>
+            {onDownloadPdf && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onDownloadPdf}
+                disabled={downloadingPdf}
+                title="Unduh PDF asli dengan komentar temuan di bagian yang salah"
+              >
+                <FileText size={14} />
+                {downloadingPdf ? "Menyiapkan PDF..." : "Unduh PDF berkomentar"}
+              </button>
+            )}
           </div>
         </>
       )}

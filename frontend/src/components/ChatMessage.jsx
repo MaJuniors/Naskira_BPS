@@ -5,7 +5,15 @@ import FindingsMessage from "./FindingsMessage.jsx";
 import RichText from "./RichText.jsx";
 import { formatTime } from "../utils/format.js";
 
-export default function ChatMessage({ message, onExport, onAsk, fixed, onToggleFixed }) {
+export default function ChatMessage({
+  message,
+  onExport,
+  onDownloadPdf,
+  downloadingPdf = false,
+  onAsk,
+  fixed,
+  onToggleFixed,
+}) {
   const isUser = message.role === "user";
   const isError = message.kind === "error";
   const isFindings = message.kind === "findings";
@@ -45,6 +53,8 @@ export default function ChatMessage({ message, onExport, onAsk, fixed, onToggleF
                 summary={message.summary || message.text}
                 findings={message.findings || []}
                 onExport={onExport}
+                onDownloadPdf={onDownloadPdf}
+                downloadingPdf={downloadingPdf}
                 onAsk={onAsk}
                 fixed={fixed}
                 onToggleFixed={onToggleFixed}

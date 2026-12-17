@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from typing import Literal
 
@@ -99,6 +100,36 @@ def _clean_section(value: object) -> str:
     return text[:120] or "Teks halaman"
 
 
+def clean_anchor_boxes(value: object) -> list[list[float]]:
+    """Normalise stored PDF rectangles ``[x0, y0, x1, y1]`` for a finding.
+
+    Accepts a JSON string, one rectangle, or a list of rectangles. Invalid
+    entries are dropped so a malformed value never breaks the chat view.
+    """
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else []
+        except ValueError:
+            return []
+    if not value or not isinstance(value, (list, tuple)):
+        return []
+    items = [value] if value and isinstance(value[0], (int, float)) else list(value)
+    boxes: list[list[float]] = []
+    for item in items:
+        if not isinstance(item, (list, tuple)) or len(item) != 4:
+            continue
+        try:
+            x0, y0, x1, y1 = (round(float(number), 2) for number in item)
+        except (TypeError, ValueError):
+            continue
+        if x1 <= x0 or y1 <= y0:
+            continue
+        boxes.append([x0, y0, x1, y1])
+        if len(boxes) >= 40:
+            break
+    return boxes
+
+
 def finding_to_frontend(finding: AIFinding | dict, *, finding_id: str | None = None) -> dict:
     data = finding.model_dump() if isinstance(finding, AIFinding) else dict(finding)
     return {
@@ -127,6 +158,9 @@ def finding_to_frontend(finding: AIFinding | dict, *, finding_id: str | None = N
             strip_layout_markers(data.get("evidence_region") or data.get("evidenceRegion"))
         ),
         "confidence": str(data.get("confidence") or "medium"),
+        "anchorBoxes": clean_anchor_boxes(
+            data.get("anchor_boxes") or data.get("anchorBoxes")
+        ),
     }
 
 
@@ -165,4 +199,10 @@ def finding_to_internal(finding: dict) -> dict:
             )
         ),
         "confidence": str(finding.get("confidence") or "medium"),
+        "anchor_boxes": clean_anchor_boxes(
+            finding.get("anchor_boxes")
+            or finding.get("anchorBoxes")
+            or finding.get("_bboxes")
+            or finding.get("_bbox")
+        ),
     }
