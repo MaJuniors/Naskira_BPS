@@ -256,7 +256,7 @@ class Database:
                 "SELECT * FROM messages WHERE chat_id=? ORDER BY created_at, id", (chat_id,)
             ).fetchall()
             findings = db.execute(
-                "SELECT * FROM findings WHERE chat_id=? AND review_status != 'rejected' ORDER BY ordinal", (chat_id,)
+                "SELECT * FROM findings WHERE chat_id=? AND review_status != 'rejected' ORDER BY pdf_page, ordinal", (chat_id,)
             ).fetchall()
 
         parsed_messages = []

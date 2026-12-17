@@ -8,7 +8,13 @@ import EmptyChat from "../components/EmptyChat.jsx";
 import ReferenceModal from "../components/ReferenceModal.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import * as chatService from "../services/chatService.js";
-import { DEFAULT_PROMPT_ON_EMPTY, FOLLOW_UP_SUGGESTIONS, RESCREEN_PROMPT } from "../utils/prompts.js";
+import {
+  CONTINUE_PROMPT,
+  DEFAULT_PROMPT_ON_EMPTY,
+  FOLLOW_UP_SUGGESTIONS,
+  MAX_AUTO_CONTINUE,
+  RESCREEN_PROMPT,
+} from "../utils/prompts.js";
 import { loadFixedFindings, saveFixedFindings } from "../utils/doneStore.js";
 import { formatChatDate } from "../utils/format.js";
 
@@ -59,6 +65,12 @@ export default function ChatPage() {
   const messagesEndRef = useRef(null);
   const activeRequestControllerRef = useRef(null);
   const cancelRequestedRef = useRef(false);
+  // Server di Vercel dibatasi beberapa menit per permintaan, sehingga PDF
+  // tebal berhenti di tengah (mis. AI baru sampai halaman 9 dari 130).
+  // Lanjutkan otomatis dari halaman terakhir sampai seluruh dokumen selesai.
+  const [autoContinue, setAutoContinue] = useState(null);
+  const autoContinueRoundsRef = useRef(0);
+  const lastResumePageRef = useRef(0);
 
   const refreshHistory = async () => {
     const chats = await chatService.getChatHistory();
@@ -236,8 +248,13 @@ export default function ChatPage() {
     }
   };
 
-  const handleSend = async ({ text, file }) => {
+  const handleSend = async ({ text, file, auto = false }) => {
     if (isSending || (!text && !file)) return;
+    if (!auto) {
+      autoContinueRoundsRef.current = 0;
+      lastResumePageRef.current = 0;
+    }
+    setAutoContinue(null);
     const finalText = text || (file ? DEFAULT_PROMPT_ON_EMPTY : "");
     let chat = activeChat;
     try {
@@ -329,8 +346,21 @@ export default function ChatPage() {
           })),
       });
 
-      setActiveChat(await chatService.getChatById(chat.id));
+      const refreshed = await chatService.getChatById(chat.id);
+      setActiveChat(refreshed);
       await refreshHistory();
+      const state = refreshed?.analysisState || {};
+      const resumeFrom = Number(state.resumeFromPage) || 0;
+      if (
+        !cancelRequestedRef.current &&
+        state.status === "partial" &&
+        resumeFrom > lastResumePageRef.current &&
+        autoContinueRoundsRef.current < MAX_AUTO_CONTINUE
+      ) {
+        autoContinueRoundsRef.current += 1;
+        lastResumePageRef.current = resumeFrom;
+        setAutoContinue({ chatId: chat.id, fromPage: resumeFrom });
+      }
     } catch (error) {
       const wasCancelled = cancelRequestedRef.current || error?.name === "AbortError";
       if (!wasCancelled) showToast(error.message, "warning");
@@ -359,6 +389,19 @@ export default function ChatPage() {
       }
     }
   };
+
+  useEffect(() => {
+    if (!autoContinue || isSending) return;
+    if (activeChat?.id !== autoContinue.chatId) {
+      setAutoContinue(null);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => handleSend({ text: CONTINUE_PROMPT, file: null, auto: true }),
+      800
+    );
+    return () => window.clearTimeout(timer);
+  }, [autoContinue, isSending, activeChat?.id]);
 
   return (
     <div className="chat-app-shell">

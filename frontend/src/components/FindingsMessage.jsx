@@ -24,10 +24,10 @@ function displayGuideRef(value) {
   return text && !/^belum ditemukan/i.test(text) ? text : "";
 }
 
-function findingToText(finding, index) {
+function findingToText(finding, number) {
   const bookPage = displayBookPage(finding.bookPage);
   return [
-    `${index + 1}. ${finding.section}`,
+    `${number}. ${finding.section}`,
     `   Halaman PDF: ${finding.pdfPage}${bookPage ? ` | Halaman buku: ${bookPage}` : ""}`,
     `   Tingkat: ${finding.severity || "minor"}`,
     finding.evidence ? `   Bukti: ${finding.evidence}` : null,
@@ -70,17 +70,30 @@ export default function FindingsMessage({
     return result;
   }, [findings]);
 
-  const entries = useMemo(
+  // Nomor temuan mengikuti urutan halaman (#1 = halaman paling awal), bukan
+  // urutan temuan ditemukan. Urutan asli dipakai sebagai pemecah seri supaya
+  // nomor sama dengan yang dipakai backend untuk "temuan nomor N".
+  const ordered = useMemo(
     () =>
       findings
         .map((finding, index) => ({ finding, index, key: findingKey(finding, index) }))
-        .filter(({ finding }) => {
-          if (severityFilter === "all") return true;
-          if (severityFilter === "verify") return finding.needsVerification;
-          return (finding.severity || "minor") === severityFilter;
-        })
-        .sort((left, right) => (Number(left.finding.pdfPage) || 0) - (Number(right.finding.pdfPage) || 0)),
-    [findings, severityFilter]
+        .sort(
+          (left, right) =>
+            (Number(left.finding.pdfPage) || 0) - (Number(right.finding.pdfPage) || 0) ||
+            left.index - right.index
+        )
+        .map((entry, position) => ({ ...entry, number: position + 1 })),
+    [findings]
+  );
+
+  const entries = useMemo(
+    () =>
+      ordered.filter(({ finding }) => {
+        if (severityFilter === "all") return true;
+        if (severityFilter === "verify") return finding.needsVerification;
+        return (finding.severity || "minor") === severityFilter;
+      }),
+    [ordered, severityFilter]
   );
 
   const fixedCount = findings.filter((finding, index) => fixed[findingKey(finding, index)]).length;
@@ -96,7 +109,7 @@ export default function FindingsMessage({
 
   const handleCopyAll = () =>
     copyText(
-      [summary, "", ...findings.map((finding, index) => findingToText(finding, index))].join("\n\n"),
+      [summary, "", ...ordered.map(({ finding, number }) => findingToText(finding, number))].join("\n\n"),
       showToast,
       "Semua temuan disalin ke clipboard."
     );
@@ -158,7 +171,7 @@ export default function FindingsMessage({
             <p className="findings-empty">Tidak ada temuan pada filter ini.</p>
           ) : (
             <ol className="finding-card-list">
-              {entries.map(({ finding, index, key }) => {
+              {entries.map(({ finding, number, key }) => {
                 const isFixed = Boolean(fixed[key]);
                 const bookPage = displayBookPage(finding.bookPage);
                 const guideRef = displayGuideRef(finding.guideRef);
@@ -166,7 +179,7 @@ export default function FindingsMessage({
                 return (
                   <li key={key} className={`finding-card${isFixed ? " is-fixed" : ""}`}>
                     <div className="finding-card-head">
-                      <span className="finding-card-number">#{index + 1}</span>
+                      <span className="finding-card-number">#{number}</span>
                       <span className="finding-card-page">
                         Hal {finding.pdfPage}
                         {bookPage ? ` · buku ${bookPage}` : ""}
@@ -224,7 +237,7 @@ export default function FindingsMessage({
                           className="finding-action-btn"
                           onClick={() =>
                             onAsk(
-                              `Jelaskan temuan nomor ${index + 1} (${finding.section}) beserta dasar pedomannya.`
+                              `Jelaskan temuan nomor ${number} (${finding.section}) beserta dasar pedomannya.`
                             )
                           }
                         >

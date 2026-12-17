@@ -55,3 +55,30 @@ class CumulativeFindingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FindingOrderTests(unittest.TestCase):
+    def test_findings_are_numbered_by_page_not_by_discovery_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Database(Path(temporary) / "test.sqlite3")
+            database.initialize()
+            chat = database.create_chat("Publikasi")
+            # Rule checks finish first (pages 4 and 58), AI findings follow
+            # later for earlier pages.
+            database.merge_findings(
+                chat["id"],
+                [
+                    finding(issue="ISSN memakai titik dua.", evidence="ISSN: 3063", page=4),
+                    finding(issue="Istilah asing belum miring.", evidence="Nino", page=58),
+                ],
+            )
+            saved = database.merge_findings(
+                chat["id"],
+                [
+                    finding(issue="Metadata ganda.", evidence="Katalog 1", page=4),
+                    finding(issue="Typo kata pengantar.", evidence="kebijkan", page=7),
+                ],
+            )
+            pages = [item["pdfPage"] for item in saved]
+            self.assertEqual(pages, sorted(pages))
+            self.assertEqual(saved[0]["issue"], "ISSN memakai titik dua.")

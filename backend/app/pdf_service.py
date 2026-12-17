@@ -7,6 +7,8 @@ from pathlib import Path
 
 import fitz
 
+from .hidden_text import drop_hidden_spans
+
 
 class InvalidPdfError(ValueError):
     pass
@@ -166,6 +168,7 @@ def _extract_text_blocks(page) -> list[PdfTextBlock]:
         # Tanpa TEXT_PRESERVE_IMAGES: byte gambar tidak ikut disalin ke dict,
         # yang mahal pada halaman infografis/peta di PDF besar.
         raw = page.get_text("dict", sort=True, flags=fitz.TEXTFLAGS_TEXT)
+        drop_hidden_spans(page, raw)
     except Exception:
         return []
     blocks: list[PdfTextBlock] = []
